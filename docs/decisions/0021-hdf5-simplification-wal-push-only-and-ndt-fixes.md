@@ -1,6 +1,6 @@
 # ADR-0021：HDF5 减痛重构（去 SWMR + 外部 WAL + 锁外并发读）、极简 push-only ABI 与超声领域 P0 修复
 
-- 状态：已采纳（2026-11-28）；针对批判性架构与领域评审中发现的 P0/Critical 风险，定向修订 [ADR-0004](0004-concurrency-and-borrow-scope.md)、[ADR-0005](0005-file-format-range.md)、[ADR-0006](0006-core-io-and-selection-layer.md)、[ADR-0008](0008-process-crash-scope.md)、[ADR-0017](0017-core-v1-scope-and-domain-model.md)、[ADR-0018](0018-storage-engine-swmr-and-strict-lifecycle.md)、[ADR-0019](0019-wire-encoding-and-core-io-contracts.md) 与 [ADR-0020](0020-implementation-stack-bindings-and-versioning.md) 的对应条款。
+- 状态：部分已被 [ADR-0024](0024-native-append-only-container-sharding-and-layered-views.md) 替代（2026-12-02）：HDF5 容器壳、外部 `.wal`、恢复子进程与仅连续读限制已废止；领域模型、NDT 纠偏与极简 `push` 原则已吸收进 `ADR-0024`。原采纳日期：2026-11-28。
 - 规则落点：[DATA_SPEC.md](../DATA_SPEC.md)、[SDK_CONTRACT.md](../SDK_CONTRACT.md)、[WIRE_FORMAT.md](../WIRE_FORMAT.md)、[SPEC_TEST_PLAN.md](../SPEC_TEST_PLAN.md)、[DESIGN.md](../DESIGN.md)、[DECISION_DIRECTIONS.md](../DECISION_DIRECTIONS.md)。
 - 来源：针对 `ADR-0016～0020` 与 `WIRE_FORMAT.md 1.0-draft` 开展的多视角批判性架构/超声领域/可维护性评审及 8 项收口决策（2026-11-28）。
 

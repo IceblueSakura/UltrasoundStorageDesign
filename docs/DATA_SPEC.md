@@ -1,421 +1,304 @@
-# 超声采集数据 Spec 0.3-draft
+# 超声采集数据 Spec 0.4-draft
 
-状态：`0.3-draft`，已依据 [ADR-0001～ADR-0021](decisions/README.md) 完成 Core 首版设计与架构减痛重构（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）；本文是数据语义、物理存储架构、不变量与 `D-01`–`D-19` 状态的唯一规范来源。公开极简 C11 ABI、编码 Profile、锁与跨平台加固、`.NET` 绑定与版本门禁见 [SDK_CONTRACT.md](SDK_CONTRACT.md)，二进制磁盘布局草案见 [WIRE_FORMAT.md](WIRE_FORMAT.md)；不修改或重跑既往实验与 benchmark。
+状态：`0.4-draft`，依据 [ADR-0024](decisions/0024-native-append-only-container-sharding-and-layered-views.md) 确立为现行唯一权威数据与存储契约（原生 Append-Only 双区单文件容器 + 两级分块 + 无锁 SWMR + 双层 API + Vulkan 优先 GPU 直通）。精确磁盘字节布局见 [WIRE_FORMAT.md](WIRE_FORMAT.md)，双层工程与 ABI 合同见 [SDK_CONTRACT.md](SDK_CONTRACT.md)，产品全景与需求基线见 [DESIGN.md](DESIGN.md)，分批实施计划见 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)。
 
-总体架构与需求理由见 [DESIGN.md](DESIGN.md)，访问场景与验证计划见 [SPEC_TEST_PLAN.md](SPEC_TEST_PLAN.md)，场景与负载事实见 [SCENARIO_AUDIT.md](SCENARIO_AUDIT.md)，剩余未闭项与 M2 待补输入见 [DECISION_DIRECTIONS.md](DECISION_DIRECTIONS.md)。
+---
 
-## 1. 规范状态、两层边界与核心契约
+## 1. 规范状态、双层边界与核心契约
 
 <a id="doc-01"></a>
 ### DOC-01：规范状态与声明边界〔确定〕
 
 | 标记 | 含义 |
 |---|---|
-| 〔确定〕 | 已确认需求及在当前架构下的必要契约；“必须/不得”具有约束意义 |
-| 〔参考〕 | 用于样例和实现探索的候选映射/行为；选择采用时按该规则验证，但不等于产品格式已冻结 |
-| 〔待定〕 | 尚无正式决定；实现或测试不得把临时值描述为本 Spec 的规定 |
-| 〔已替代〕 | 保留历史编号供追踪，不作为活动契约或通过证据 |
+| 〔确定〕 | 已确认需求及当前架构下的约束性契约；“必须/不得”具有硬约束力 |
+| 〔参考〕 | 推荐默认值或实现参考；可随实测校准而不改语义契约 |
+| 〔待定〕 | 依赖真实设备样本或后续批次输入；实现不得将其作为已冻结常量 |
 
-- **两层模型与首版聚焦**：本规范确立 **SDK Core + 独立可选扩展层**两层架构（[ADR-0016](decisions/0016-tiered-core-mode-schemas-and-immutable-seal.md)）。Core 首版（M2 薄切片 / M3 交付）聚焦 **单晶（`SingleProbe`）+ 相控阵（`PhasedArray`）全波（`full_wave`）+ 伴生/旁路 C 扫快照**；仅特征采集（`FeatureOnly`）、逐帧流式硬件特征（`wave_and_feature`）与 `FMC` 均在枚举中保留预留口，归 M4 统一展开（[ADR-0017](decisions/0017-core-v1-scope-and-domain-model.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）；独立可选扩展层仅消费 Core 只读 API，不进入 Core 文件格式与写入路径。
-- **格式兼容性与自描述分工**：底层使用 HDF5 2.x 库（非 SWMR）写出 HDF5 1.10–1.14 兼容格式（[ADR-0005](decisions/0005-file-format-range.md)），取消 HDF5 1.14 独立读取器双实现强制门禁（全员通过静态自包含单库访问，[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）。自描述指“仅凭文件与 SDK 即可完整解释并按触发号、空间坐标、声束号等参数访问，不依赖 UMS 或业务数据库”；不再承诺外部工具（如 `h5py`）不经 SDK 裸翻内部路径。
-- **版本与历史证据边界**：`0.3-draft` 为文档状态标签，以 Git 提交区分修订；文件格式版本、模式 Schema 版本与 SDK SemVer 彻底解耦，`0.x` 允许演进，`1.0-rc`/`1.0.0` 起冻结（[ADR-0020](decisions/0020-implementation-stack-bindings-and-versioning.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）。`experiments/m1/` 为 test-only 机制原型，仅用于 M1 原适用范围取证，不能替代产品验收。
+- **双层产品模型与分期范围**：本规范确立 **`uss_core`（底层单文件存储引擎）+ `uss_views`（上层超声领域视图层）** 双层架构（[ADR-0024](decisions/0024-native-append-only-container-sharding-and-layered-views.md)），并配套轻量命令行工具 `uss-cli`。Batch 1 专攻完整 `uss_core`（单晶与相控阵全波、两级分块、无锁 SWMR、崩溃原地恢复、GPU 压缩直通、快照与尾部/旁路扩展）及 `uss-cli`；Batch 2 整体建设 `uss_views`（A/B/C/D/S 全五视图、`SignalDecoder`、`crs_transforms`、3D 空间索引与多回波代表选择）；Batch 3 交付 Python 绑定与百 GB 压测；Batch 4 扩展 `FMC`/`FeatureOnly`/`wave_and_feature` 及可选 Vulkan/CUDA GPU 解压伴随层。
+- **原生自包含单文件（脱离 HDF5）**：底层采用公开规范的原生 Append-Only 二进制容器（`.uss`，`WIRE_FORMAT 1.0-draft`），静态单库仅依赖 `libzstd`、`liblz4`、`xxhash` 与轻量 JSON 解析器。自描述指“仅凭文件与本 SDK（及 `uss-cli`）即可完整解释和访问全部超声数据，不依赖 UMS 或业务数据库”。
+- **三轴版本解耦**：文件容器格式版本（`format_major.format_minor`）、分模式 Schema 版本（`schema_major.schema_minor`）与 SDK 库 SemVer 彼此独立演进；`0.x` 允许受控迭代，`1.0-rc`/`1.0.0` 起冻结（[SDK_CONTRACT.md](SDK_CONTRACT.md#versioning)）。
 
 <a id="core-01"></a>
-### CORE-01：两层架构边界与极简 `push`-only Core I/O〔确定〕
+### CORE-01：双层架构职责与无锁并发边界〔确定〕
 
-- **Core 与扩展层职责**：Core 负责中立交付容器外壳、分扫描类型独立 Schema、Write-Once 封存只读（含 `FileOpen` 态按 Scan 多次追加不可变伴生快照）及 Write-Once 版本化旁路派生容器、按触发连续区间 `push` 读与 `CellCoord` 排序索引 `O(log N)` 寻址，以及共享物理 I/O 引擎；选峰基础取值（[MEAS-01](#meas-01)）与 3D 旁路空间索引/多回波代表选择（[ACCESS-01](#access-01)）归 M4 独立可选扩展层。
-- **极简 `push`-only Core I/O（[ADR-0006](decisions/0006-core-io-and-selection-layer.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：原始波形路径提供同步单 Frame 与 Frame 批次写入。Core C11 读取收敛为单一连续区间 `push` 原语（取消 `poll` 借用状态机与 C ABI 内纯内存帧内选择层，合并分析与 Batch 读取，离散帧清单留至 v0.2 增量追加）；按一个 Scan、连续帧区间 `(start, count)`（`count >= 1`）及一个或多个流组交付每组独立稠密样本、有效性位图及可选帧元/位置缓冲，不跨 Scan 自动拼接。帧内流/声束/Tx/Rx/样本花式索引由调用方在稠密内存或可选上层辅助库完成。
-- **并发与锁边界（[ADR-0004](decisions/0004-concurrency-and-borrow-scope.md)、[ADR-0009](decisions/0009-review-contract-clarifications.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：进程内 HDF5 元数据调用经全局互斥锁串行化，**只读物理块 I/O、校验与解压移出全局锁**（锁内微秒级查块偏移，锁外经独立只读 OS 句柄并发 `pread`/`ReadFile`，保障多 Reader / GPU 双缓冲扩展且不阻塞 `.NET` GC Finalizer）。同一 Reader 或 Writer 对象不得并发调用；同一文件同一时刻仅允许一个 Writer，写入期间通过 OS 文件唯一 ID 注册表 + 常驻哨兵字节锁（`F_OFD_SETLK`/`LockFileEx`）主动拒绝同/跨进程 Reader（不依赖可被环境变量禁用的 HDF5 文件锁）。已封存文件可多进程同时只读。
-
-Core 不负责设备协议解码、帧号回绕展开、时间配准、位置插值或业务字节序转换；平台、实现语言与绑定范围见 [SDK_CONTRACT.md](SDK_CONTRACT.md)。
+- **底层 `uss_core` 职责**：双区单文件容器外壳、分模式独立 Schema、双槽 4 KiB `Superblock` 原子提交、两级分块（Shard/Sub-Chunk）与 `FrameMeta` Zone Map / `CellIndex`、同步帧写入、通用切片 `push` 读（支持连续帧区间、离散帧清单按 Sub-Chunk 去重合并、声束/样本窗口裁切）、GPU 压缩直通 `read_raw_subchunks_push()`、伴生与尾部/旁路扩展存取、流式完整性核验与原地崩溃只读恢复。
+- **上层 `uss_views` 职责**：在 CMake 中严格仅消费 `uss_core` 公开接口，不入侵文件格式；提供 A/B/C/D/S 五视图标准读取、多核 SIMD `SignalDecoder` 物理标度/饱和换算、`crs_transforms` 刚体坐标变换，以及 3D 空间索引构建（写入尾部扩展区或旁路）与可插拔多回波代表选择。
+- **零全局库锁与 SWMR 并发模型**：
+  - 引擎内部**无全局互斥锁**；所有只读数据 I/O 经独立 OS 句柄无锁并发 `pread`/`ReadFile` 执行（Windows 并发读使用 `FILE_FLAG_OVERLAPPED` 或每线程独立只读句柄），绝不阻塞 `.NET` GC Finalizer 或多视图并行渲染。
+  - **写者间互斥、读写零冲突**：同一文件同一时刻仅允许一个写者（采集 Writer 或封存后的尾部扩展追加 Writer），由进程内 OS 文件唯一 ID 注册表 + 跨进程 OS 排他哨兵字节锁强制互斥；读者不阻塞写者，写者不阻塞读者。
+  - **显式打开意图守卫**：普通只读 `open` 默认仅接受已封存文件；`USS_OPEN_LIVE_READ` 允许同/跨进程对正在采集的文件执行无锁快照隔离读取，经 `refresh()` 原子推进至最新提交点；`USS_OPEN_RECOVER_READONLY` 允许对崩溃未封存文件原地零拷贝读取最后有效提交点。同一句柄对象不得跨线程并发调用。
 
 <a id="api-01"></a>
-### API-01：公开接口的稳定边界〔原则与策略已定，极简 `uss.h` 紧接落地〕
+### API-01：双层纯 C11 ABI 稳定边界〔确定〕
 
-原生库唯一稳定边界为 **极简 `push`-only 纯 C11 ABI**（不透明句柄、64 位长度、指针＋字节长显式缓冲、`struct_size` 可扩展参数、未识别 `flags` 报错、稳定错误码与 `COMMITTED / NOT_COMMITTED / UNKNOWN` 提交状态分离；最小解码必填核走强类型 C11 结构体，可选物理表与 `VendorExtension` 走带机读 JSON Schema 的 UTF-8 JSON），不泄漏 HDF5 或 C++ 类型/异常（[ADR-0010](decisions/0010-public-api-stability.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）。详见 [SDK_CONTRACT.md](SDK_CONTRACT.md)。
+原生库以两份纯 C11 头文件（`uss_core.h`、`uss_views.h`）作为唯一 ABI 稳定边界：不透明句柄、64 位偏移/长度、`(void* ptr, uint64_t byte_len)` 显式缓冲、`struct_size` 可扩展参数、未识别 `flags` 报错、错误码与写入提交状态（`COMMITTED / NOT_COMMITTED / UNKNOWN`）分离、零 C++ 类型或异常泄漏（[ADR-0010](decisions/0010-public-api-stability.md)、[ADR-0024](decisions/0024-native-append-only-container-sharding-and-layered-views.md)）。高频元数据读出走扁平栈结构体，含嵌套变长数组的完整定义与物理表以只读 UTF-8 JSON 字节导出。
 
 <a id="bus-01"></a>
-### BUS-01：超声专用产品边界〔确定〕
+### BUS-01：超声专用产品边界与明确排除〔确定〕
 
-SDK 是包含权威 schema 与规范读写能力的单一超声数据存储产品，独立维护并开源：
-
-- **三类使用者与跨系统交付（[ADR-0015](decisions/0015-cross-system-data-delivery.md)）**：面向 **UMS 保存与重开**、**其他扫描系统创建扫描数据**、**其他系统集成与外部分析完整读取**；读写合同与调用方的 Run、工件、Workflow 或业务数据库解耦（工件与 Run 为可选元数据）。仅凭文件与 SDK 即可解释与访问文件中的全部超声内容（含坐标系刚体变换链 `crs_transforms`、物理参数、逻辑拼接组、伴生与旁路快照）。
-- **单写与不可变**：保持单写者，不支持采集中读取增长文件；原始文件与旁路派生文件封存后均彻底不可变（Write-Once，[ADR-0016](decisions/0016-tiered-core-mode-schemas-and-immutable-seal.md)、[ADR-0017](decisions/0017-core-v1-scope-and-domain-model.md)）。
-- **明确排除**：执行期进程内分发与上位机内存池（`Batch-of-SoA`）归调用方；UI/Workflow、保存按钮/弹窗、任务准入/合格判据、设备控制、扫描复现、包络/滤波/成像与复杂闸门分析、激光点云、标注与缺陷成果（归 UMS）、额外导出（图片/CSV/打包）均不在范围。
+- **跨系统文件交付（[ADR-0015](decisions/0015-cross-system-data-delivery.md)）**：面向 UMS、其他扫描系统与外部科研/GPU 分析系统；读写契约与调用方的 Run、工件、Workflow 或业务数据库完全解耦（工件与 Run 为可选元数据）。
+- **明确排除**：窗口选峰与前沿提取算法（原 `MEAS-01` 已移出 SDK，交由上层业务或 GPU 计算层实现）、离线 C 扫重算引擎、包络/滤波/成像引擎、UI/渲染、Workflow/合格判据、设备驱动与采集背压、执行期进程内分发与上位机内存池（`Batch-of-SoA`）、扫描复现、激光点云、标注与缺陷成果、额外导出（图片/CSV/打包）。
 
 <a id="ret-01"></a>
-### RET-01：保留内容、状态与部分成果〔确定〕
+### RET-01：保留模式、结束状态与部分成果〔确定〕
 
-- **保留模式分期收口（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：逻辑架构认可全波（`full_wave`）、仅特征（`FeatureOnly`）与逐帧流式混合保留（`wave_and_feature`）三种合法业务模式；**Core 首版聚焦 `full_wave` + 伴生/旁路 C 扫快照**，`FeatureOnly` 与 `wave_and_feature`（含流式硬件特征表与选择性留波多态槽位状态）留待 M4 统一设计，避免首版出现契约与磁盘格式脱节。仅特征采集封存后不可被离线重算覆盖。
-- **状态分离与部分成果**：在 `full_wave` 下原始波形槽位使用 [STA-01](#sta-01) 单一有效位区分有效（含有效零值）与无效/缺失（未来选择性留波在 M4 单独设计多态状态，不压进 1-bit 位图）。`Scan` 显式记录结束状态（`NORMAL_COMPLETE / USER_EARLY_STOP / FAULT_ABORTED / CANCELLED_EMPTY`），配合文件内已声明未采集的空 `Region` 实体共同表达部分成果与缺口。正常封存须满足非空对象约束（[LIF-01](#lif-01)）；保存成功不证明扫描完整或检测合格。
+- **保留模式分期**：逻辑架构支持 `full_wave`（全波）、`FeatureOnly`（仅特征）与 `wave_and_feature`（流式硬件特征与选择性留波）；Batch 1 落地 `full_wave` + 伴生/尾部/旁路 C 扫快照，`FeatureOnly`、`wave_and_feature` 与 `FMC` 在枚举中保留预留口，于 Batch 4 统一展开。仅特征采集封存后不可被离线重算覆盖。
+- **状态分离与部分成果**：`full_wave` 下原始波形槽位使用 [STA-01](#sta-01) 单一有效位区分有效（含有效全 0）与无效/缺失。`Scan` 显式记录结束状态（`NORMAL_COMPLETE / USER_EARLY_STOP / FAULT_ABORTED / CANCELLED_EMPTY`），配合文件内已声明未采集的空 `Region` 如实表达缺口。正常封存须满足非空约束（[LIF-01](#lif-01)）。
 
 <a id="rel-01"></a>
-### REL-01：必要关系、逻辑拼接组与自包含解释〔确定〕
+### REL-01：区域、逻辑拼接组、复检与自包含超声解释〔确定〕
 
-- **区域、逻辑拼接组与复检关系（[ADR-0013](decisions/0013-region-relations-and-subset-scope.md)、[ADR-0017](decisions/0017-core-v1-scope-and-domain-model.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：
-  - `Region` 为文件内轻量独立实体（`region_id`、`name`、可选包围盒/参考系标识与扩展，不内置 CAD/树形环检测），与 `Scan` 保持 **M:N 引用**（未采集区域合法留空）。
-  - **多区域拼接逻辑组（`ScanGroup`）**：支持在容器层显式声明多个 `Scan` 共同组成一个逻辑拼接整体（如主拼接检测面，含公共 `crs_ref` 与成员角色），与独立复检/验证 Scan 清晰区分，同时维持底层各 Scan 原始波形独立访问不自动融合。
-  - **多目标与可选跨文件复检引线**：Scan 通过 `reinspection_targets[]` 数组指向一个或多个原 Scan/Region（支持跨越拼接接缝复检），并预留可选轻量跨文件 `target_file_uuid` 与容器级 `continuation_of_file_uuid`（纯元数据溯源指针，不引入跨文件联合查询引擎，完整多文件组织仍归 `D-19`）。
-- **自包含模式解释与曲面几何（[ADR-0017](decisions/0017-core-v1-scope-and-domain-model.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：单晶与相控阵采用**按扫描类型独立清晰的 Schema**，实行 **“最小解码必填核（强类型 C11 结构体）+ DICONDE（ASTM E2339 / E2663）& NeXus 强类型可选物理表（含水浸/喷水、多探头楔块、2D-TCG、TOFD PCS、增益三分解，JSON Schema 宽容演进）+ 容器级坐标系变换链 `crs_transforms` + 轻量参数化曲面几何（平面/柱/球/锥/弯头环面或带哈希外部参考，禁点云/网格）+ `VendorExtension`”**。
+- **轻量 M:N `Region`、`ScanGroup` 与多目标复检**：
+  - `Region` 为文件内轻量独立实体（`region_id`、`name`、可选包围盒/参考系与扩展），与 `Scan` 构成 **M:N 引用**（未采集区域合法留空）。
+  - `ScanGroup` 在容器层显式声明多个 `Scan` 构成逻辑拼接整体（含公共 `crs_ref` 与成员角色），底层各 Scan 原始波形保持独立不隐式融合。
+  - `reinspection_targets[]` 支持多目标文件内复检（拒悬空引用及引用 `CANCELLED_EMPTY` Scan），并预留可选跨文件 `target_file_uuid` 与容器级 `continuation_of_file_uuid` 元数据轻引线（多文件联合查询引擎归 `D-19`）。
+- **自包含分模式 Schema 与工业标准对齐**：实行“**最小解码必填核 + ASTM E2339/E2663 & NeXus 可选物理表（水浸/喷水、多探头楔块、2D-TCG、TOFD PCS、增益三分解）+ Open NDE `(U, V, W)` 工件坐标系与 `dimensions[]` 轴约定 + 容器级 `crs_transforms` 刚体链 + 参数化曲面几何（平面/柱/球/锥/环面/带哈希外部引用，禁点云网格）+ `VendorExtension`**”。
 
 <a id="snap-01"></a>
-### SNAP-01：Write-Once 伴生快照与版本化旁路派生容器〔确定〕
+### SNAP-01：双区伴生快照、尾部扩展版本链与同构旁路〔确定〕
 
-- **原始文件 Write-Once 与按 Scan 多次追加伴生快照（[ADR-0016](decisions/0016-tiered-core-mode-schemas-and-immutable-seal.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：SDK Core 支持在**原始文件封存前的 `FileOpen` 态按 Scan 多次追加不可变伴生 C 扫快照**（避免全 Run 末尾内存积压或末段崩溃丢前段快照），封存后严禁原地修改或热替换。
-- **统一快照模型与版本化旁路派生容器（[ADR-0017](decisions/0017-core-v1-scope-and-domain-model.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：伴生快照与离线派生快照共用同一模型：支持规则 2D 栅格或稀疏点表、**绑定 1..N 个源 Scan（支持整件多区域拼接大图）**、支持**共享或按层独立 `status`/`source`**（满足多闸门独立状态与多来源追溯，[ADR-0014](decisions/0014-configurable-selection-and-snapshot-source.md)）、记录实际采用参数（含可选分段参数记录）。离线派生写入独立 Write-Once 旁路容器（`file_role = DerivedSnapshot`，根部强绑定 `source_file_uuid`），更新优先采用**不可变版本化文件名 + `fsync` 原子指针切换**，规避 Windows 边看边重算的共享锁冲突。
-- **来源不可篡改**：已保存快照追溯实际来源，多回波代表选择策略变化不得反向篡改历史来源；在线设置曾变更且无分段历史时不得用最后一组冒充全图。
+- **统一快照模型**：采集期伴生快照（写于原始采集区 `FileOpen` 态，支持按 Scan 多次不可变追加）与离线派生快照共用同一模型——支持规则 2D 栅格或稀疏点表、绑定 `1..N` 个已完成源 `Scan`（拒引用 `CANCELLED_EMPTY`）、支持共享或按层独立 `status`/`source`、记录实际采用参数（含分段参数记录）。
+- **来源不可篡改与 `NOT_DETECTED` 追溯**：已保存快照追溯实际来源，多回波策略变化不得反向篡改历史来源；在线设置曾变更且无分段历史时不得用最后一组冒充全图。**`PointStatus == NOT_DETECTED`（波形有效但未过闸门阈值）允许且鼓励携带 `source_flags bit 0 = 1`**，确保复核点击底波缺失或无缺陷区可直接追回原始 A 波。
+- **尾部纯追加版本链与只读介质旁路兜底（[ADR-0023](decisions/0023-explicit-snapshot-handoff.md)、[ADR-0024](decisions/0024-native-append-only-container-sharding-and-layered-views.md)）**：
+  - 原始采集区封存后，离线重算的新版 C 扫快照与 3D 空间索引可直接纯追加至**同一文件的尾部扩展区（Overlay Tail）**，带单调版本与唯一 ID（不碰原始区、不打断并发 Reader；历史过多可通过 `uss-cli compact` 另存精简副本；启用 `ARCHIVE_LOCKED` 后彻底禁止继续尾部追加）。
+  - 当原始文件位于只读归档盘/NAS 或异地增量交付指定版本时，同一套扩展二进制记录可写为**同构独立旁路容器（`file_role = OverlaySidecar`）**，头部强绑定 `source_file_uuid`（及可选 `acquisition_seal_xxh3`）。跨系统复核时调用方显式指定主文件与旁路文件（或单文件内明确快照 ID/版本），UUID 不匹配则拒绝配对。
 
 <a id="access-01"></a>
-### ACCESS-01：两层寻址、底层来源与扩展层多回波选择〔边界已定，扩展层后置〕
+### ACCESS-01：双层寻址、A/B/C/D/S 视图与 3D 空间扩展〔确定〕
 
-- **五类重点访问场景（[ADR-0013](decisions/0013-region-relations-and-subset-scope.md)）**：浏览已保存 C 扫快照、C 扫选点取 A 波形、区域批量读波形/取值、按 B/D/S 等布局批量读取、分批遍历整次扫描。物理分块支持可配置 `(F_chunk, K_chunk, S)` + 独立大块帧元 `F_meta_chunk`（离散帧清单合并解码于 v0.2 增量补齐）。
-- **两层寻址分工（[ADR-0016](decisions/0016-tiered-core-mode-schemas-and-immutable-seal.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：
-  - **SDK Core 原生寻址**：按触发序号连续区间交付每组稠密样本与位图，并针对启用 `CellCoord[Frame]` 的 Scan 在 `complete_scan()` 写出不可变排序索引 `frames/cell_index`，支持百 GB 文件 **`O(log N)` 毫秒级**查回选定离散单元的全部 `0~N` 帧号（不违背 `CAP-01`）。
-  - **独立可选扩展层（3D 索引与多回波选择，`D-17`，归 M4）**：仅消费 Core 只读 API，基于原始 3D 坐标与 `crs_transforms` 按需构建独立旁路空间索引，按 `(x, y, z)` 查出 `0~N` 条候选并执行统一可插拔代表选择策略。
-- **规范数据子集**：Core 支持按选定 `Scan`、基于离散单元或布局的空间区域、通道/声束/收发组合、波形样本窗口提取规范子集，保留必要解释与来源；不附带图片/CSV 导出或打包。
+- **底层 `uss_core` 原生寻址**：按 `(Scan, 连续帧区间 | 离散帧清单, 流组, 可选声束区间, 可选样本窗口)` 交付切片，内部按两级 Shard/Sub-Chunk 去重并发读盘并裁切；提供 `FrameMeta` Zone Map（Min/Max 粗剪枝）与 `complete_scan()` 写出的分块校验排序 `CellIndex`（$O(\log N)$ 查回 `0~N` 帧号）；提供 GPU 压缩直通 `read_raw_subchunks_push()` 与 4 KiB 偏移查询。
+- **上层 `uss_views` 领域访问（Batch 2）**：
+  - **A / S / B / D / C 五视图**：`ReadAScan`（支持从 C 扫像素直追来源 A 波，不以同格其他波形替代）、`ReadSScan`、`ReadBScan`、`ReadDScan`、`ReadCScanSnapshot`；多 Scan 拼接 C 扫选点联动 B/D 切面默认限于来源 Scan，不自动跨接缝拼补；各视图可异步独立刷新。
+  - **3D 空间索引与多回波代表选择**：基于原始 3D 坐标与 `crs_transforms` 构建 3D 空间索引并纯追加至 Overlay Tail（或旁路文件），按 `(x, y, z)` 查出 `0~N` 条候选并执行可插拔代表策略（最强幅值/最近距离/最新复检等）。
 
-<a id="meas-01"></a>
-### MEAS-01：独立选峰扩展的基础窗口取值〔已移出 Core 归 M4 扩展层〕
+---
 
-明确窗口内的基础幅值与位置/时间取值（如峰峰值、前沿取值）**已移出 SDK Core，归属独立可选扩展层**（只消费 Core 只读 API，不进入 Core 文件格式与写入路径，`D-18`）：
-
-- 仅接收文件输入；不做深度/厚度转换、包络滤波、同步跟随门或跨波形跟踪。
-- 区域批量取值保持请求区域的位置对应，逐点返回数值与状态，不把损坏/解码/I/O 错误伪装为普通无效点。
-- 前沿取值同时返回**同一点的位置/时间与对应幅值**（[ADR-0012](decisions/0012-basic-access-confirmed-and-deferred.md)），保留取值条件与输入来源；具体判据待用户统一提供算法参考。
-
-## 2. 逻辑模型、中立容器与物理引擎参考抽象
+## 2. 逻辑模型与双区单文件组织
 
 <a id="logical-model"></a>
-### 2.1 对外中立容器与分模式 Schema 模型（现行）
-
-SDK 对外数据组织采用 **中立交付容器外壳（主采集容器 / 版本化旁路派生容器）+ 轻量 M:N `Region` + 逻辑拼接组 `ScanGroup` + 分扫描类型独立 Schema**（[ADR-0016](decisions/0016-tiered-core-mode-schemas-and-immutable-seal.md)、[ADR-0017](decisions/0017-core-v1-scope-and-domain-model.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）：
+### 2.1 对外中立容器与分模式模型
 
 ```text
-PrimaryFile（file_role = Acquisition；不变 file_uuid；可选 workpiece / run / continuation_of_file_uuid / crs_transforms）
-  ├─ Region 集合（文件内轻量独立实体：region_id、name、可选包围盒/参考系；可合法留空）
-  ├─ ScanGroup 集合（可选逻辑拼接组：显式声明多 Scan 构成拼接整体与公共 crs_ref）
-  ├─ Scan 集合（正常封存需 >=1 个 COMPLETED Scan；允许 cancel_empty_scan 取消 0 帧空 Scan）
-  │    ├─ 模式 Schema 标识：SingleProbe / PhasedArray（首版 full_wave）；预留 FMC / FeatureOnly
-  │    ├─ EndStatus：NORMAL_COMPLETE / USER_EARLY_STOP / FAULT_ABORTED / CANCELLED_EMPTY
-  │    ├─ 引用 region_refs[0..M]（M:N）与 reinspection_targets[]（多目标，可选跨文件 target_file_uuid）
-  │    ├─ 固定采集解释（不可变）：强类型最小解码必填核 + DICONDE(E2663)/NeXus 可选物理表（水浸/多探头/2D-TCG/PCS）
-  │    │                      + 参数化曲面几何 + VendorExtension
-  │    └─ 帧观测主体：
-  │         ├─ 波形流组 g/*：samples[E, K_g, S_g]（(F_chunk, K_chunk_g, S_g) 分块）+ LSB-first 位图 valid
-  │         └─ 大块解耦帧元 frames/meta（独立 F_meta_chunk）：位置/pos_valid/逐轴掩码/同步等级/界面波声时/CellCoord/aux
-  │            + 可选排序索引 frames/cell_index（complete_scan() 写出，O(log N) 查回）
-  └─ [可选] 采集期伴生 C 扫快照集合（FileOpen 态按 Scan 多次不可变追加，支持绑定 1..N Scan 与按层独立状态/来源）
+SingleFile (.uss，file_role = Acquisition；不变 file_uuid)
+├─ [0 .. 8 KiB)     双槽 4 KiB Superblock[0/1]（原子提交、状态、原始区锁定位、扩展链头）
+├─ [8 KiB .. AcqEnd) 原始采集不可变区（封存后永久只读，携带独立 acquisition_seal_xxh3）
+│   ├─ ContainerMeta（可选 workpiece / run / continuation_of_file_uuid / crs_transforms）
+│   ├─ Regions（文件内轻量 M:N 独立实体，可留空）与 ScanGroups（可选逻辑拼接组）
+│   ├─ Scans[0..S-1]（正常封存需 >=1 个 COMPLETED Scan；允许 cancel_empty_scan）
+│   │   ├─ ModeSchema：SingleProbe / PhasedArray（Batch 1 full_wave）；预留 FMC / FeatureOnly
+│   │   ├─ EndStatus：NORMAL_COMPLETE / USER_EARLY_STOP / FAULT_ABORTED / CANCELLED_EMPTY
+│   │   ├─ 固定定义（不可变）：最小解码核 + E2339/E2663 可选物理表 + Open NDE UVW + 曲面几何
+│   │   ├─ 波形两级 Shards（4 KiB 对齐）：内含 16B 对齐 Sub-Chunks（束主序 [K_tile, F_sub, S]）
+│   │   │   + uint32 对齐 LSB-first ValidBitset + std430 定长尾索引（含全空块哨兵）
+│   │   ├─ 帧元 FrameMeta Zones（独立大块 + Zone Map Min/Max 统计；0 字段时省略）
+│   │   └─ 排序索引 CellIndex（启用 CellCoord 时于 complete_scan 写出，逐块 XXH3）
+│   └─ 采集期伴生 C 扫快照（FileOpen 态按 Scan 多次追加）
+└─ [AcqEnd .. EOF)   可选尾部扩展追加区（Append-Only Overlay，受 ARCHIVE_LOCKED 门控）
+    ├─ 离线派生 C 扫快照版本链（与伴生快照逐字节同构）
+    ├─ 3D 空间索引扩展对象（Batch 2，供 uss_views 空间查询）
+    └─ 未来可选扩展（如 OpenVDS 风格 LOD 预览金字塔）
 
-DerivedSnapshotFile（file_role = DerivedSnapshot；独立 Write-Once 旁路容器，强绑定 source_file_uuid）
-  └─ 离线派生 C 扫快照集合（同构支持 1..N Scan 与按层状态/来源；版本化文件名 + 原子指针切换避开 Windows 共享锁）
+OverlaySidecar (.uss.ext，file_role = OverlaySidecar；强绑定 source_file_uuid)
+└─ 独立文件承载与上述 Overlay Tail 100% 同构的扩展记录链（服务只读归档盘与异地增量交付）
 ```
 
 ### 2.2 原始波形物理引擎参考抽象
 
-下表保留为**共享底层物理 I/O 引擎**在承载原始波形模式（单晶 / PA / 后续 FMC）时的参考抽象（[ADR-0001](decisions/0001-stream-groups.md)）：
-
 | 符号/术语 | 含义 |
 |---|---|
-| `Scan` | 一次扫描主体；持有固定方案、模式解释、局部 Frame 轴与双槽提交记录，不等于网格或图像 |
-| `EventDefinition` / `e` | 固定方案中的发射事件槽位；跨帧复用，不是逐帧发射快照 |
-| `WaveformStream` / `k` | 固定事件下固定接收输出的跨帧序列，Scan 内身份唯一；不必等于硬件通道 |
-| `StreamGroup` / `g` | 同构流组：组内各流 dtype、样本数 `S_g`、样本表示与采样间隔一致，逐流差异以流表保存；每流静态属于唯一一组，组内序号 `q` |
-| 组解释 | 通道组（单晶）、PA 声束集或 Tx×Rx 矩阵（后续 FMC）；解释属于流组 |
-| 大块帧元表 | `frames/meta`：Scan 内固定打包的每帧一行定长记录（位置、`pos_valid`/逐轴掩码、同步等级、可选界面波声时、`CellCoord` 与 `required`/`nullable` 附加列），独立 `F_meta_chunk` 分块 |
-| `Frame` / `n` | 一次结构闭合的组合记录及零起点索引，包含各流组第 n 行与帧元第 n 行 |
-| `N` / `E_x` / `N_r` | 提交记录权威完整前缀长度（u64）/ 物理 dataset extent（可大于 N）/ 恢复模式验通前缀长度 |
-| `B` / `K` / `K_g` | Batch 帧数（B≥1）/ Scan 流总数 / 流组 g 流数；PA 声束数记为 `N_b` |
-| `S_g` / `τ_g` / `s` | 流组 g 固定样本数、原始 dtype 与样本索引（单流引用作 `S_k`、`τ_k`） |
+| `Scan` | 一次扫描主体；持有固定模式定义、局部 Frame 轴、`EndStatus` 与独立块索引 |
+| `EventDefinition` / `e` | 固定方案中的发射事件槽位；跨帧复用 |
+| `WaveformStream` / `k` | 固定事件下固定接收输出的跨帧序列，Scan 内唯一；组内局部下标 `q` |
+| `StreamGroup` / `g` | 同构流组：组内 dtype `τ_g`、样本数 `S_g`、样本表示与采样间隔固定；单流可独占 `K_g = 1` |
+| `Shard` / `Sub-Chunk` | 两级物理块：4 KiB 对齐外层 Shard（2–8 MiB，支持 `flush()` 变长）与 16B 对齐内层 Sub-Chunk（束主序 `[K_tile, F_sub, S]`） |
+| `FrameMeta` Zone | 帧级定长元数据独立大块（默认 4096 帧），索引条目内置 Zone Map Min/Max 统计 |
+| `Frame` / `n` / `N` | 结构闭合的组合记录及零起点 `u64` 索引；`N` 为最新有效 `Superblock`/索引确立的权威可见帧数 |
 
-逻辑身份为 `(Scan,n)`、`(Scan,n,e)`、`(Scan,n,k)`、`(Scan,n,k,s)`，按 `(g,q)` 定位存储与 Core I/O；接收输出必须辨识单接收阵元或固定接收法则合成波形，不得从 shape 猜测。
+---
+
+## 3. 实体身份、波形、位置与采集定义契约
 
 <a id="scan-01"></a>
-### SCAN-01：中立文件容器、Region、ScanGroup 与独立 Scan〔确定〕
+### SCAN-01：中立容器、多 Scan 独立与禁续扫〔确定〕
 
-- 文件须支持枚举独立 `Region` 实体、逻辑拼接组 `ScanGroup` 与 `Scan` 集合；工件与 Run 为可选元数据。每个 `Scan` 独立持有模式 Schema、固定定义、结束状态（`EndStatus`）、Frame 轴与双槽提交记录；同文件内不同 `Scan` 不隐式复用定义。
-- **新建 Scan 与不可重开追加（`D-15` 已关闭）**：分块、停止后重新扫描、复扫、精扫、换探头、重装、重标定或固定定义改变须创建新 Scan；段内暂停留在同一 Scan 内。同一未封存 Writer 会话可顺序完成当前 Scan 后创建下一 Scan（不支持交错写多个活动 Scan）；**文件封存或干净关闭后不支持重开追加原始波形或新原始 Scan**，离线派生写入 Write-Once 旁路容器，跨文件续扫/复检通过可选 `continuation_of_file_uuid` / `reinspection_targets[].target_file_uuid` 留痕（完整多文件联合组织归 `D-19`）。
+文件枚举独立的 `Region`、`ScanGroup` 与 `Scan` 集合；每个 `Scan` 独立持有模式定义、`EndStatus`、局部 Frame 轴与块索引，不隐式跨 Scan 复用定义。分块、停机重扫、复检、换探头、重标定或固定定义变更须创建新 Scan；段内暂停留在同一 Scan 内。同一采集 Writer 会话内按序完成当前 Scan 后再建下一 Scan（禁交错写多活动 Scan）。**原始采集区封存后严禁重开追加原始波形或新 Scan**（`D-15` 已关闭）；跨文件续扫与复检经 `continuation_of_file_uuid` / `reinspection_targets[].target_file_uuid` 留痕。
 
 <a id="scan-02"></a>
-### SCAN-02：文件内 Region 实体、ScanGroup 与引用约束〔确定〕
+### SCAN-02：轻量 `Region`、`ScanGroup` 与引用约束〔确定〕
 
-按 [ADR-0017](decisions/0017-core-v1-scope-and-domain-model.md) 与 [ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)，文件内 `Region` 为轻量元数据实体（`region_id`、`name`、可选包围盒/参考系标识与扩展，不含 CAD 引擎或树形环检测），与 `Scan` 构成 **M:N 引用**（未采集区域合法留空）；可选 `ScanGroup` 显式组合多个 Scan 为逻辑拼接整体；`reinspection_targets[]` 支持多目标文件内复检（拒悬空引用）及可选跨文件 `target_file_uuid` 元数据引线。
+`Region` 为文件内轻量元数据实体（不内置 CAD/树形环检测），与 `Scan` 为 M:N 引用（空 `Region` 合法）。`scan_id`、`region_id`、`group_id`、`snapshot_id` 须非空且在各自文件作用域内唯一（`scan_id` 含已取消的空 Scan）。**`ScanGroup.members`、文件内 `reinspection_targets[]` 与 `snapshots.source_scans` 一律拒绝悬空引用及引用 `CANCELLED_EMPTY` 的 Scan**。
 
 <a id="rec-01"></a>
 ### REC-01：共同记录身份〔确定〕
 
-原始波形路径下，Scan 内所有流共用共同 Frame 轴；采集层归组并一次提交完整 Frame 或批次，SDK 不等待逐流拼装、不做时间配准或帧号回绕展开。共同 Frame 轴与重复位置值都不合并 Frame 身份、也不证明规则网格、空间邻接或运动同步；无有效数据的波形槽位使用 [STA-01](#sta-01) 有效位与零填充表达。
+原始波形路径下 Scan 内所有流共用 Frame 轴；采集层归组提交完整 Frame 或批次，SDK 不做时间配准、帧号回绕展开或晚到补写。共同 Frame 轴与重复位置值不合并 Frame 身份，也不隐含规则网格或运动同步。
 
 <a id="rec-02"></a>
-### REC-02：计数、extent 与边界〔确定〕
+### REC-02：64 位计数与边界〔确定〕
 
-`N` 范围为 u64（`0 <= n < N`），所有计数、索引、切片与字节长度运算必须防 32 位静默截断或溢出。物理 dataset extent `E_x`、fill value 与提交记录权威计数 `N` 严格区分：不得暴露 `n >= N` 尾部；必要对象在 `[0, N)` 内缺行或关联断裂时必须报结构错误，不得静默缩短宣称完整。
-
-## 3. 身份、版本与元信息
+帧索引 `n` 与总帧数 `N` 均为 `u64`（`0 <= n < N`），所有字节偏移、切片与容量运算必须防 32/64 位整数溢出。物理文件长度可大于 `committed_file_size`（未提交尾部），读者严格以有效 `Superblock` 确立的 `N` 和 `committed_file_size` 为界，绝不暴露未提交尾部。
 
 <a id="id-01"></a>
-### ID-01：解释身份〔确定〕
+### ID-01：解释身份与单一真理源〔确定〕
 
-文件必须携带可识别的容器角色（`Acquisition` / `DerivedSnapshot`）、容器格式版本（`format_major.format_minor`）、**SDK 分配的不变 `FileInstanceUUID`**（旁路容器强绑定 `source_file_uuid`）、`Scan`/`Region`/`ScanGroup`/快照稳定 ID（工件与 Run 为可选元数据）、**采集模式 Schema 身份与独立 Schema 版本**（`SingleProbe`/`PhasedArray`，预留 `FMC`/`FeatureOnly`）和**物理布局身份**。文件公共描述与 Scan 专属描述作用域严格隔离，避免跨属性/JSON/DCPL 冗余双真理源。读取器遇不理解的 `format_major`、未知必要能力或未知模式 Schema 必须明确拒绝（[SDK_CONTRACT.md](SDK_CONTRACT.md#versioning)）。
+容器头携带 `file_role`、`format_major.format_minor`、不变 `file_uuid`（旁路绑定 `source_file_uuid`）、`required_features`、`optional_features` 与 `acquisition_seal_xxh3`；每个 Scan 携带 `mode_type` 与独立 `schema_major.schema_minor`。遵循单一真理源原则，不在 JSON 中重复编码已由二进制头唯一确立的字段（如 `OverlaySidecar` 的 `source_file_uuid` 须与头一致或省略）。遇未知 `format_major`、未知 `required_features` 位或未知 `mode_type` 必须立即拒绝。
 
 <a id="id-02"></a>
 ### ID-02：必要能力与可选扩展〔确定〕
 
-区分**影响当前请求解释的必要能力位（`required_features`）/filter/结构编码**与**可安全跳过的可选扩展（`optional_features` / 未知可选 JSON 键）**：未知可选扩展可跳过；未知必要能力位、语义或缺失解码器不得静默忽略。
+`required_features` 任何未识别置位必须拒绝打开；同 `format_major` 下高 `format_minor` 若无未知 `required_features` 位，则可安全跳过未知 `optional_features`、未知可选 JSON 键及未知可选尾部扩展类型。
 
 <a id="meta-01"></a>
-### META-01：公共描述与带类型/版本的内容〔确定〕
+### META-01：元数据分层〔确定〕
 
-元信息采用 **最小解码必填核（强类型 C11 结构体）+ ASTM E2339/E2663 & NeXus 可选物理表（机读 JSON Schema）+ 带 `(vendor_id, schema_uri, schema_version)` 的可选 `VendorExtension`**（[ADR-0017](decisions/0017-core-v1-scope-and-domain-model.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）。不得把关键解码或采样解释藏进无约定扩展字典。
-
-## 4. 波形、状态、位置与参数（原始波形存储契约）
-
-> 说明：本节 `WAV-*` 与 `STA-01` 约束实际保留原始波形的采集路径；预留的 `FeatureOnly` 与 `wave_and_feature` 留待 M4 展开（[RET-01](#ret-01)）。
+采用“最小解码必填核 + ASTM E2339/E2663 & NeXus 可选物理表（JSON Schema，v0.x 宽容演进、`1.0` 冻结）+ Open NDE `(U,V,W)` 与 `dimensions[]` + 带 `(vendor_id, schema_uri, schema_version)` 的 `VendorExtension`”。严禁将影响解码或采样轴解释的字段藏入无约定扩展字典。
 
 <a id="wav-01"></a>
-### WAV-01：流组内固定、支持 dtype 与自解释〔确定〕
+### WAV-01：流组内固定、支持 `dtype` 与无歧义 `SignalDescriptor`〔确定〕
 
-在原始波形物理抽象中，每个流组 `g` 的逻辑样本形状为 $X_g \in \tau_g^{N\times K_g\times S_g}$。`S_g`、`τ_g`、样本表示与采样间隔在组内一致并在所属 `Scan` 内固定，逐流差异以流表保存；跨组可异构（单流可独占 `K_g = 1`）。
-
-- **首版支持 `dtype`（[ADR-0019](decisions/0019-wire-encoding-and-core-io-contracts.md)）**：`{i8, u8, i16, u16, i32, u32, f32}`，显式拒绝 `f64` 与复数类型。
-- **`SignalDescriptor`（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：固定描述须完整且无歧义地包含位宽/dtype、有效 ADC 位、`lsb`/`msb` 移位与符号扩展顺序、线性/`log_db` 标度模式、零点/比例/满幅与浮点饱和阈值、采样步长与原始 `adc_sample_rate_hz`/峰值压缩模式、起点延迟与时间零点参考（支持水浸 `surface_interface` 关联逐帧界面波声时），以及完整信号处理层次标签，确保离线无歧义复用 `Ingress Decode` 并保留 ADC 饱和证据。
+每个流组 `g` 的逻辑样本形状为 `[N, K_g, S_g]`；首版支持 `dtype ∈ {i8, u8, i16, u16, i32, u32, f32}`，显式拒绝 `f64` 与复数类型。`SignalDescriptor` 必须无歧义声明：
+- 位宽、`adc_effective_bits`、`adc_bit_alignment`（`"msb"` 先算术/逻辑右移再标度；`"lsb"` 且 `adc_signed==true` 统一按低 `adc_effective_bits` 位掩码后执行二补码符号扩展，消除高未使用位含硬件标志时的歧义）；
+- 标度模式（`"linear"` 或 `"log_db"`，与 `signal_representation` 明确联动无冲突）、`raw_zero_offset`、`amplitude_scale`、`full_scale_raw`、`saturation_min_val`/`saturation_max_val`；
+- 采样时间步长 `sample_interval_ns`、`adc_sample_rate_hz`、`compression_mode`（`min_max` 明确约定 `sample_count` 须为偶数、偶下标为 `min` / 奇下标为 `max`、`sample_interval_ns` 为每个 `(min, max)` 压缩时间窗的总宽度，见 [WIRE_FORMAT.md §5.2](WIRE_FORMAT.md#scan-schemas)）、`start_delay_ns` 与 `time_zero_ref`（`"surface_interface"` 配合标准可空附加列 `interface_tof_ns`）。
 
 <a id="wav-02"></a>
-### WAV-02：严格接收与无损保存〔确定〕
+### WAV-02：严格接收与按位无损〔确定〕
 
-`valid=1` 的波形必须与所属流组的固定长度和 `τ_g` 严格一致；SDK 校验身份、shape/dtype、容量与引用，不做业务幅值或成像合法性判定，也不隐式截断、补齐、重采样或数值转换。`valid=0` 的槽位可省略样本（稠密缓冲对应输入被忽略；Writer/Scan 级严格模式下出现非零样本则拒绝整个写调用）。标记有效且通过校验的整数样本按原生数值语义无损回读；**`f32` 按 IEEE-754 逐位无损保真**（不规范化 `NaN` payload 或改写 `-0.0`）。
+`valid=1` 的波形必须与所属流组的 `S_g` 和 `τ_g` 严格一致；不做隐式截断、补齐、重采样或类型转换。`valid=0` 的槽位在输入缓冲中忽略（严格模式下遇非零拒绝整批写入），磁盘与回读逻辑呈零填充。整数原生无损，**`f32` 按 IEEE-754 逐位无损保真**（不改写 `-0.0` 或 `NaN` payload）。
 
 <a id="sta-01"></a>
-### STA-01：单一有效性位图与零填充〔确定〕
+### STA-01：`uint32` 对齐 LSB-first 有效性位图〔确定〕
 
-仅用于实际保留的原始波形槽位 `(Scan,n,k)`，粒度为整条波形（1 bit：`valid=1` 或 `valid=0`）：
-
-- **显式提交完整位图（[ADR-0003](decisions/0003-explicit-validity-bitmap.md)、[ADR-0019](decisions/0019-wire-encoding-and-core-io-contracts.md)）**：存储层与 C11 ABI 统一采用 **LSB-first packed bitset**（每帧每组 `ceil(K_g / 8)` 字节，高尾部位强制清零并校验）。每次写调用须为全部 Frame 的全部槽位给出有效位；缺失、长度不符、尾部位非零或身份不匹配时拒绝整个调用；严格模式按 Writer/Scan 选项开启。
-- **有效全 0 vs 无效零填充**：`valid=1` 时即使全 0 样本也视为真实回波无损保存；`valid=0` 逻辑上呈全 0 填充值且交付时与位图一同返回、不跳过槽位，禁止仅凭全 0 推断无效或把填充值当作真实回波。存储损坏或 I/O 错误绝不降级为 `valid=0`。
+每个原始波形槽位 `(Scan, n, k)` 占 1 bit（`1=有效含有效全0, 0=无效零填充`）。存储与 C11 ABI 统一采用 **`uint32`（4 字节）对齐的 LSB-first packed bitset**（每帧每组 `ceil(K_g / 32) * 4` 字节，高尾部位 `>= K_g` 强制清零并校验），原生匹配 Vulkan/CUDA GPU `uint` 位测试且无需 `8bit_storage` 扩展。写入须显式提交完整位图；存储损坏或 I/O 错误绝不降级为 `valid=0`。
 
 <a id="pos-01"></a>
-### POS-01：采集时位置绑定〔确定〕
+### POS-01：位置绑定与缺失保全〔确定〕
 
-支持无空间位置的纯时间/顺序扫描（不伪造零坐标）。需要空间的扫描中，**波形有效但位置获取失败时必须保全有效波形**，并通过显式 `pos_valid = 0` 标记位置未知/无效（禁用 `NaN` 猜无效，无效时位置槽位零填充）；`ENCODER_I64` 额外提供逐轴有效掩码 `pos_axis_valid_mask` 支持单轴有效/未接轴分离（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）。位置绑定严格按 Frame 索引，不靠时间戳、浮点相等或最近邻搜索；历史采集位置不可被后处理静默覆盖。
+支持无空间位置扫描（`NONE`）。启用位置时，**波形有效但位置失效须保全有效波形**，经显式 `pos_valid = 0` 标记并零填充位置槽位（禁用 `NaN` 猜无效）。`ENCODER_I64` 配备 `pos_axis_valid_mask`：`pos_valid == 0` 时全置零；`pos_valid == 1` 时高尾部位 `>= n_axes` 必须为 0 且至少 1 轴有效，无效轴对应计数零填充。位置按 Frame 索引绑定，历史位置不可被后处理静默覆盖。
 
 <a id="pos-02"></a>
-### POS-02：大块帧元表、姿态数学约定、同步等级与 `CellCoord`〔确定〕
+### POS-02：`FrameMeta` 确定性打包、Zone Map 与分块 `CellIndex`〔确定〕
 
-- **位置模式、姿态约定与同步等级（[ADR-0019](decisions/0019-wire-encoding-and-core-io-contracts.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：`Scan` 静态声明无位置（`NONE`）或 5 种内置空间位置模式之一（`ENCODER_I64` / `CARTESIAN_2D_F64` / `CARTESIAN_3D_F64` / `POSE_6D_EULER_F64` / `POSE_6D_QUAT_F64`，取消 `CUSTOM_STRUCT`），`POSE_6D` 强制声明内/外旋、旋转顺序与变换方向；配套 Scan 级默认同步等级（可选帧级覆盖）与容器级 `crs_transforms` 刚体变换链。
-- **可选离散 `CellCoord[Frame]` 与排序索引**：定长整型 `int32[1..3]` + `cell_valid` 无归属标记（附可选物理原点/步长/参考系），无规则布局时省略，不做浮点分箱；启用时于 `complete_scan()` 写出不可变排序索引 `frames/cell_index`。
-- **帧级附加列合并大块存储**：时间戳、来源触发 ID、理论坐标、扫查速度以及标准语义列 `region_index` / `pass_index` / `scan_direction` 等，与位置/`CellCoord` 一并静态打包至单一紧凑行结构 `FrameMetaRow`，按独立大块 `F_meta_chunk`（默认 8192 帧）存储，按列标明 `required`/`nullable`（合并为 `aux_valid_mask` 位掩码），同 Frame 同步写入、禁晚到补写。
+- **5 种内置位置模式**：`ENCODER_I64` / `CARTESIAN_2D_F64` / `CARTESIAN_3D_F64` / `POSE_6D_EULER_F64`（强制声明 `euler_order`、`intrinsic`/`extrinsic`、`transform_direction`、`angle_unit`）/ `POSE_6D_QUAT_F64`（强制声明 `transform_direction`），取消 `CUSTOM_STRUCT`。
+- **确定性打包与 0 字段省略**：帧元字段按标量元素对齐（`8→4→2→1`）分桶、桶内先按固定内置顺序再按 `aux_columns[]` 下标排列、尾部零填充至 8B 倍数；`interface_tof_ns` 收归标准 `aux_columns`（天然支持 `f32`/`f64` 与 `nullable: true`）。当无任何帧元字段启用时，**合法省略 `FrameMeta` Zone**。
+- **Zone Map 与分块 `CellIndex`**：每个 `FrameMeta` Zone（默认 4096 帧）在索引条目内置 Min/Max 统计（时间、物理 3D 包围盒、`CellCoord` 范围、有效计数）；启用 `CellCoord` 时在 `complete_scan()` 写出按 `(c0, c1, c2, frame_idx)` 排序的分块 `CellIndex`（每块 16384 条独立 `stored_xxh3` 校验，支撑百 GB $O(\log N)$ 带校验点查）。
 
 <a id="pa-01"></a>
-### PA-01：唯一帧位置与派生声束解释〔确定〕
+### PA-01：PA 唯一帧位置与规范化聚焦法则〔确定〕
 
-PA 声束集第 `n` 帧原始关系为 `Frame_n = (P_n, {W_n,b}, 状态与关联)`，**同帧全部 `N_b` 个声束共用唯一帧级原始位置 `P_n`**，不为每条声束重复复制原始位置；声束空间定位依赖 `P_n + crs_transforms + 探头/楔块几何 + 对应聚焦法则`（`focal_law` 分离 `tx_probe_id`/`rx_probe_id` 支持 DMA/DLA 双阵，物理表可记 `law_prf_hz`/`frame_rate_hz` 支撑高速运动偏斜补偿）。束号静态关联事件与接收聚焦法则，派生声束坐标不覆盖 `P_n`。多独立运动探头位置模型归 `D-13`。
+PA 同帧全部 `N_b` 条声束共用唯一帧位置 `P_n`；声束定位由 `P_n + crs_transforms + 探头/楔块几何 + 聚焦法则` 确定（对齐 Open NDE `(U,V,W)` 入射点偏置）。`focal_laws[]` 显式规定 `tx_elements[]`/`rx_elements[]` 为 **0-based**（`0 <= elem < element_count`）、分离 `tx_probe_id`/`rx_probe_id` 支持 DMA/DLA 双阵、明确延迟正值表示晚激发/晚采样、明确 `wedge_delay_one_way_ns` 为单程楔块声时且不从 `start_delay_ns` 隐式重复扣除；流组与流级仅保留单一信号层级真理源（消除 `data_level` vs `rx_output_kind` 冲突）。多独立运动探头模型归 `D-13`。
 
 <a id="par-01"></a>
-### PAR-01：固定采集定义的作用域与复用〔确定〕
+### PAR-01：固定采集定义作用域〔确定〕
 
-Scan 共享设置、每个事件设置、流组共享采样表示与组内流表均在所属 Scan 作用域内固定并只保存一次（预定程序周期循环不属于参数修改）。方案、流组划分、流长度/dtype 或采样解释发生真实变化须新建 Scan（[SCAN-01](#scan-01)），不可维持旧 Scan 身份或记录逐帧 `config_index`。在线特征门参数变动通过快照分段参数记录或变更标记表达（[SNAP-01](#snap-01)）。
-
-<a id="par-02"></a>
-### PAR-02：旧动态快照字节区〔已替代〕
-
-`data + offsets` 动态快照字节区已被 [PAR-01](#par-01) 取代，仅保留编号作历史追踪，不再使用。
+Scan 共享定义、事件定义、流组定义与流表在所属 Scan 内固定只存一次；预定程序周期循环不产生逐帧配置历史；真实变化须建新 Scan。流级 `gain_override_mode == "delta"` 须明确相对基线（无基线物理表时禁止使用 `"delta"`）。
 
 <a id="fmc-01"></a>
-### FMC-01：固定 Tx/Rx 映射与覆盖〔确定语义，FMC 模式预留〕
+### FMC-01 / FMC-02：固定 Tx/Rx 矩阵语义〔确定语义，Batch 4 落地〕
 
-Tx×Rx 矩阵是流组解释（`FMC` 模式在首版 Schema 类型枚举中保留预留口，不展开首版工程字段）：有序发射集合 `I`、接收集合 `J` 与显式映射 $\pi$ 定义 $M_n[i,j] = X_{\pi(i,j)}[n,:]$（首版单矩阵限于单个流组；跨组及部分矩阵归 `D-14`）。声明为完整矩阵时必须覆盖全 `I×J`，有序对映射唯一且与事件发射/接收输出身份一致，禁止互易对复用或从目录顺序推断。
+Tx×Rx 矩阵属流组解释（`mode_type = 3` 预留）：有序发射集合 `I`、接收集合 `J` 与显式唯一映射 $\pi$ 定义全矩阵覆盖，禁互易对复用或目录顺序推断；单矩阵首版限于单流组（部分/跨组矩阵归 `D-14`）。同构时 `uss_views` 可交付 `[B, Tx, Rx, S]` 视图。
 
-<a id="fmc-02"></a>
-### FMC-02：矩阵访问与异构结果〔确定语义，FMC 模式预留〕
+---
 
-选定 Tx/Rx 单元同构时可于上层视图交付 `[Tx,Rx,Sample]`（Batch 加帧轴）及有效性位图（共同时间轴须采样解释一致）；异构时返回带 Tx/Rx 身份的分单元结果，不隐式转换。
-
-## 5. HDF5 组织边界与正式写入保护机制
+## 4. 物理容器、写入保护、生命周期与 GPU 直通契约
 
 <a id="map-01"></a>
-### MAP-01：逻辑语义、三维波形分块与大块帧元解耦〔确定〕
+### MAP-01：两级分块、束主序与对齐契约〔确定〕
 
-写出文件使用 HDF5 2.x 库（非 SWMR）并限定 `libver` 为 `v1.10–v1.14` 兼容格式（[ADR-0005](decisions/0005-file-format-range.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)，单 chunk `< 4 GiB`），物理布局完全服务于读写效率（详见 [WIRE_FORMAT.md](WIRE_FORMAT.md)）：
-
-- **三维波形分块 + 大块帧元解耦**：原始波形支持可配置 `(F_chunk, K_chunk, S)`（单波形 `S` 维不切分，默认 `K_chunk = K`、1–4 MiB 目标块）；全部帧级元数据脱离 `F_chunk` 合并打包至 `frames/meta`（独立大块 `F_meta_chunk`，默认 8192 帧），彻底消除微块碎裂与校验膨胀。
-- 下列逻辑边界必须可由 SDK 完整独立解释：
-
-| 逻辑对象 | 逻辑范围与职责 | 规则与 wire 落点 |
-|---|---|---|
-| 容器角色、Region、ScanGroup 与 Scan | `file_role`、`file_uuid`（旁路绑定 `source_file_uuid`）、可选工件/Run/续扫引线/`crs_transforms`、轻量 M:N `Region`、逻辑拼接组 `ScanGroup`、Scan 枚举与 `EndStatus` | `SCAN-01/02`、`ID-01`；`WIRE_FORMAT` §2–§5 |
-| 解释身份与模式 Schema | 容器版本、模式类型与独立 Schema 版本（`SingleProbe`/`PhasedArray`，预留 `FMC`/`FeatureOnly`）、最小解码核与可选物理表 | `ID-01`、`META-01`、`REL-01`；`WIRE_FORMAT` §6 |
-| 波形主载荷与位图 | 原始流组样本 `[E,K_g,S_g]`（`(F_chunk, K_chunk_g, S_g)` 分块）与 `[E,ceil(K_g/8)]` LSB-first 位图 | `WAV-01`/`STA-01`；`WIRE_FORMAT` §7 |
-| 大块帧元与 `CellCoord` 索引 | 合并大块 `frames/meta`（`F_meta_chunk`）与 `complete_scan()` 不可变排序索引 `frames/cell_index` | `POS-01/02`、`ACCESS-01`；`WIRE_FORMAT` §8 |
-| 写入保护、外部 WAL 与双槽提交 | 外部临时 `.uss.wal` 增量追加（封存删）、`wave_sums`/`meta_sums` 单一 `stored_xxh3`、固定 240B 双槽 `commit`、双槽 `/lifecycle` | `WRT-02`/`LIF-01/02`/`MAP-02`；`WIRE_FORMAT` §9 |
-| 伴生与版本化旁路快照 | 统一快照模型（1..N Scan、2D 栅格/稀疏点表、共享/按层状态与来源）；`FileOpen` 态多次追加伴生快照，离线写版本化旁路容器 + 原子指针 | `SNAP-01`；`WIRE_FORMAT` §10 |
-
-`E_x > N` 预分配不等于已提交；重写含已 Flush 数据的压缩 chunk 时 HDF5 会原地覆写或复用空间导致崩溃损坏（[ADR-0002](decisions/0002-durability-and-failure.md)）。
+- **外层 Shard**：文件起始偏移与总长度均按 **4 KiB（4096B）对齐**，目标未压缩 2–8 MiB；写入一次，永不改写；`flush()` 时将未满零头直接封成变长小 Shard 顺序追加。
+- **内层 Sub-Chunk**：`S` 维不切；声束维自适应 `K_tile`（`K_g <= 16` 默认不切，`K_g > 16` 默认 `16` 或 `32`，可配置覆写）；子块目标未压缩大小按编码适配（`shuffle+lz4` 默认 **`32–64 KiB`** 匹配 Vulkan Shared Memory；`shuffle+zstd` 默认 **`128–512 KiB`**），同 Shard 内大小均匀；块内样本采用**束主序 `[K_tile, F_sub, S]`**；物理偏移 **16B 对齐**；全无效槽位子块采用哨兵省略零磁盘占用、零解码开销。
+- **独立 `FrameMeta` Zone**：与波形 Shard 解耦，默认 4096 帧写一 Zone（`flush()` 时零头封变长小 Zone），彻底无微块碎裂。
 
 <a id="map-02"></a>
-### MAP-02：正式写入保护机制（非 SWMR 只写一次 + 外部临时 `.wal`）〔确定〕
+### MAP-02：双槽 `Superblock` 原子提交与零外部 `.wal`〔确定〕
 
-已由 [ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md) 修订减痛为现行写入保护基线（须在 M2 完成 Extensible Array `>= 20,000` 块 + dense group + 大快照写入的随机 SIGKILL 隔离恢复验证，`D-05`）：
+文件头 `[0 .. 8 KiB)` 为双槽 4 KiB 对齐 `Superblock[0/1]`（LMDB 交替提交）：
+1. 每次提交（`flush`、`complete_scan`、`cancel_empty_scan`、伴生快照、`seal` 或封存后尾部扩展追加）先顺序写完所有新数据 Record 与增量索引 Record（`IndexDelta` / `AcquisitionManifest` / `OverlayEntry`），在低频里程碑执行 `fsync`/`FlushFileBuffers`；
+2. 最后原子覆写非活动槽 `Superblock[slot]`（`slot = (commit_seq - 1) % 2`，含 `XXH3-64`），完成逻辑发布。
+3. **零外部临时文件**：主文件时刻 100% 自包含，崩溃后未提交尾部自动位于 `committed_file_size` 之外被直接忽略。
 
-1. **物理块只写一次（非 SWMR 单句柄）**：Writer 全程维持单一非 SWMR HDF5 句柄，不再跨 Scan 切换 SWMR 或关闭重开句柄；写端在全局锁外组装整块、压缩并计算单一 **`stored_xxh3`**，经 `H5Dwrite_chunk` 只写一次（绕过块缓存）；`complete_scan()` 将尾块补零写一次并写出可选排序 `frames/cell_index`。
-2. **外部临时顺序追加 `.wal` + 双槽提交**：Flush 时仅将自上次 Flush 以来的未满条带增量帧顺序追加到同目录临时文件 `<file>.uss.wal`（零预分配死空间、零重写放大），`H5Fflush(.h5)` 后写入双交替槽 `commit`（240B 固定结构，含 `wal_committed_offset`）并再次 `H5Fflush`。高频 `flush()` 不强制 `fsync`（提供可选 `USS_FLUSH_SYNC` 标志）；**低频 `complete_scan()`、`seal()` 与旁路提交强制 `fsync`/`FlushFileBuffers`**；`complete_scan()` 重置 `.wal`，`seal()` 成功后删除 `.wal`。
-3. **强制独立子进程原地只读恢复**：`LIF-02` 在独立受限只读恢复子进程中执行，联合读取 `.h5`（经公开 `H5FDregister` 只读修补 VFD 原地清状态位并处理 `EOA > EOF`，绝不复制或修改源文件）与 `.wal`，彻底阻断畸形 HDF5 崩垮宿主 `.NET` 进程；双槽提交全毁则该 Scan 判不可恢复（`N_r = 0`）。
-4. **有界 `staging_budget` `push` 读与锁外并发**：`push` 在 `staging_budget` 内先锁外并发读入并验完全部 `stored_xxh3` 再解码写入目标（单遍、有界内存、失败目标不变）；超预算默认要求分批或显式传两遍/流式标志（[SDK_CONTRACT.md](SDK_CONTRACT.md#core-io-batch)）。
+<a id="wrt-01"></a><a id="wrt-02"></a><a id="wrt-03"></a>
+### WRT-01 / WRT-02 / WRT-03：前置校验、写失败态与同步分层〔确定〕
 
-## 6. 写入、持久化与 Write-Once 生命周期
-
-> 原始主文件与旁路派生文件均遵循 Write-Once 封存不可变；完整状态转移图见 [SDK_CONTRACT.md](SDK_CONTRACT.md#lifecycle-state)。
-
-<a id="wrt-01"></a>
-### WRT-01：提交单元、前置校验与写失败态〔确定〕
-
-- **前置整批校验**：每次写调用的 Frame 批次（属于单一活动 Scan）必须作为整体在写入文件或推进提交记录前完成校验；任一项不合格则整个调用拒绝，前缀不变，提交状态报告 `NOT_COMMITTED`。
-- **同步消费与写失败态**：允许阻塞、无取消，输入缓冲在返回后不保留借用。写/Flush/完成/快照/封存发生任何 I/O 错误时按 [IO-01](#io-01) 失败并使 **Writer 进入写失败态**（**一律禁止原位重试或继续追加**，且 **`seal_with_failure` 禁止向已报错句柄补写未 Flush 内存尾部**，[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）。
-
-<a id="wrt-02"></a>
-### WRT-02：提交记录、完整前缀与不可变历史〔确定〕
-
-每个 `Scan` 独立维护固定 240B 双槽提交记录（权威可见帧数 `N`、`.h5` 块计数、`.wal` 提交偏移与 `def_xxh3`），它是可见范围的唯一权威（`E_x` 仅物理上界）。已提交物理块严禁重写或复用空间，每个物理块记录单一 `stored_xxh3` 作为独立完整性核对依据；已提交历史不得修订或晚到补写。
-
-<a id="wrt-03"></a>
-### WRT-03：显式 Flush 与低频 `fsync` 边界〔确定〕
-
-普通写入不承诺立即落盘。显式 `Flush`（以及隐含提交的 `complete_scan` / `seal`）返回成功后保证：**此前全部已写入数据及其解释元数据，在之后任意时刻发生进程崩溃后，均能由 [LIF-02](#lif-02) 独立恢复子进程完整恢复并通过 `stored_xxh3` 校验。**
-
-- **崩溃与同步分层（[ADR-0008](decisions/0008-process-crash-scope.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：高频 `flush()` 覆盖进程崩溃（交给 OS 页缓存，提供可选 `USS_FLUSH_SYNC` 标志）；低频 `complete_scan()`、`seal()` 及旁路快照提交/指针切换强制执行 `fsync`/`FlushFileBuffers`（含 POSIX 父目录同步），消除已封存/替换文件因断电变 0 字节的风险。
+- **前置整批校验（`WRT-01`）**：批次输入在写盘或推进提交前整批校验，任一不合格整体拒绝，返回 `NOT_COMMITTED`。发生任何 I/O 错误即进入 `WriteFailed` 态，**严禁原位重试、继续追加或补写未 Flush 内存尾部**。
+- **提交唯一权威（`WRT-02`）**：双槽 `Superblock` 中 `XXH3` 有效且 `commit_seq` 最大槽确立的 `committed_file_size` 与索引链为唯一权威；已提交物理块永不修改。
+- **崩溃与同步分层（`WRT-03`，[ADR-0008](decisions/0008-process-crash-scope.md)）**：普通 `append` 不承诺落盘；高频 `flush()` 将零头封成变长小 Shard 并更新 `Superblock` 至 OS 页缓存（覆盖任意时刻进程崩溃，可选 `USS_FLUSH_SYNC` 强制落盘）；**低频 `complete_scan()`、`cancel_empty_scan()`、伴生快照、`seal()`、尾部扩展提交及旁路提交强制 `fsync`/`FlushFileBuffers`**（含 POSIX 创建/重命名父目录同步）。
 
 <a id="io-01"></a>
 ### IO-01：调用级强原子性〔确定〕
 
-每次读写调用是一个成功/失败单元，遇 I/O 错误、越界/空选择、容量不足或损坏必须整体失败并返回稳定错误码（不得悄悄缩短数量交付部分结果）：
+每次读写调用整体成功或整体失败，绝不静默截断交付部分结果：
+- 写失败不推进 `Superblock`，独立返回错误码与提交状态（`COMMITTED / NOT_COMMITTED / UNKNOWN`）；托管绑定封装失败不得将已提交伪装成未提交。
+- `push` 读在 `staging_budget` 内先并发读入并验完全部相关 Sub-Chunk / Zone 的 `XXH3` 再解码写入调用方缓冲，保证遇错目标缓冲逐字节不变；超预算默认返回 `USS_ERR_EXCEEDS_STAGING_BUDGET`，或按显式标志走有界两遍读 / 无回滚流式读。
 
-- **`push` 读失败**：在 `staging_budget` 内（或显式 `TWO_PASS` 模式）保证调用者目标缓冲逐字节不变；超预算调用若未传显式标志则修改前拒绝（[SDK_CONTRACT.md](SDK_CONTRACT.md#core-io-batch)）。
-- **写失败**：不新增提交，已提交数据经校验核对保持不变，Writer 进入失败态。
-- **提交状态与绑定隔离**：写入类调用独立返回 `COMMITTED / NOT_COMMITTED / UNKNOWN`；原生已提交但语言绑定层封装失败时不得伪装成未提交供调用方盲重试。
+<a id="lif-01"></a><a id="lif-02"></a>
+### LIF-01 / LIF-02：双区生命周期与零子进程原地恢复〔确定〕
 
-<a id="lif-01"></a>
-### LIF-01：Scan 完成/取消空 Scan、严格非空封存与 Write-Once〔确定〕
+- **采集区封存与 `cancel_empty_scan`（`LIF-01`）**：`complete_scan` 要求 `N >= 1`；`N == 0` 活动 Scan 通过 `cancel_empty_scan()` 安全废弃回退 `FileOpen`；正常 `seal()` 要求 `n_scans_completed >= 1` 且无活动 Scan（允许保留空 `Region`）。`seal()` 写出 `AcquisitionManifest`、计算并永久锁定 `acquisition_end_offset` 与 `acquisition_seal_xxh3`。
+- **`WriteFailed` 下的 `seal_with_failure()`**：因无外部 `.wal` 依赖，只要文件存在至少 1 个已完成 Scan 或已有已提交帧（且文件句柄仍可写 `Superblock` 槽），即可在**毫秒级**校验元数据与最新索引链可达后（不重扫百 GB 早已封死的前序 Scan）写入 `SEALED_WITH_FAILURE` 槽并 `fsync` 关闭，主文件立即可单文件交付（未完成 `ACTIVE` Scan 缺失 `CellIndex` 时查索引返回 `USS_ERR_INDEX_NOT_BUILT`，仍支持按帧号与 Zone Map 读取）；若写槽本身再报错则直接关闭交 `LIF-02`。
+- **尾部扩展追加与 `ARCHIVE_LOCKED`**：已封存文件（`archive_locked == 0`）允许获取写者排他锁后向 `EOF` 后纯追加 `OverlayEntry`（3D 索引 / 离线快照）并原子推进 `Superblock.overlay_head_offset`；调用 `lock_archive()` 置 `archive_locked = 1` 后彻底禁止任何写入。
+- **零子进程原地崩溃恢复（`LIF-02`）**：未封存崩溃文件由显式 `USS_OPEN_RECOVER_READONLY` 原地只读打开（绝不修改或复制源文件），直接定位最新完好 `Superblock` 槽并逐 Scan 验通可验证前缀（取波形、帧元连续完好前缀最小值，坏块不降格为 `valid=0`）。极简二进制格式仅 5 类定长头，全程做防溢出边界校验并纳入 Fuzz 测试，无需额外独立恢复子进程；`uss-cli recover` 另提供独立进程命令行体检与可选显式封存修复（补写 `SEALED_WITH_FAILURE` 并截去未提交残缺尾）。
 
-- **文件三条生命周期**：① 初始化 → 顺序写入 Scan（含可选 `cancel_empty_scan()` 放弃 `N == 0` 活动 Scan，以及 `FileOpen` 态按 Scan 多次追加不可变伴生快照与 `ScanGroup`）→ 正常 `seal()`（需 `n_scans_completed >= 1`，含 `fsync` + `H5Fclose` + 删 `.wal`）；② 写失败态 → `seal_with_failure`（需已有至少 1 个已完成 Scan 或已提交帧，禁封存空壳、禁补写未 Flush 尾部、禁降级已完成 Scan）或 `abort_and_close`；③ 未封存即关闭（含崩溃）→ 交 [LIF-02](#lif-02)。
-- **Scan 生命周期与结束状态（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：定义/初始化 → 追加（含段内暂停）→ `complete_scan`（`N >= 1`，`NORMAL_COMPLETE / USER_EARLY_STOP / FAULT_ABORTED`）或 `cancel_empty_scan`（仅限 `N == 0`，标记 `CANCELLED_EMPTY` 安全回退 `FileOpen`）。正常封存允许保留已声明未采集的空 `Region`。
-- **Write-Once 不可变与不重开（`D-15` 已关闭）**：正常读取仅面向已封存文件；封存后彻底不可变，离线派生写入独立 Write-Once 旁路容器（Windows 版本化文件名 + 原子指针切换，[SNAP-01](#snap-01)）。
+<a id="read-01"></a><a id="read-02"></a><a id="read-03"></a><a id="buf-01"></a><a id="cap-01"></a>
+### READ-01 / READ-02 / READ-03 / BUF-01 / CAP-01：读取、切片、暂存与规模〔确定〕
 
-<a id="lif-02"></a>
-### LIF-02：独立恢复子进程原地只读恢复〔确定〕
+- **独立访问与防越界（`READ-01/02`）**：显式指定 `Scan`（禁默认第一个或最新 Scan，不跨 Scan 隐式拼接）；支持连续帧区间 `(start_frame, count)` 与离散帧清单 `frame_indices[count]`（保序保重复，内部按 Sub-Chunk 去重并发读盘），支持可选声束区间 `[k_start, k_count)` 与样本窗口 `[s_start, s_count)` 裁切；空选择、越界或目标缓冲容量不足整体拒绝。
+- **双路径 `push`（`READ-03` / `BUF-01`）**：全量采用 `push` 所有权（无 `poll` 借用状态机），调用方提供可写缓冲与 64 位长度（适配 >2 GiB 非托管缓冲及 Vulkan/CUDA 映射内存）：① CPU 解码切片 `uss_core_read_frames_push()`（每组独立稠密缓冲 + 可选帧元输出）；② GPU 压缩直通 `uss_core_read_raw_subchunks_push()`（输出 16B 对齐压缩字节 + `std430` 32B 描述表）及块几何/容量查询。
+- **超 RAM 与 `O(1)` 打开（`CAP-01`）**：支持 >100 GB 单文件，`open` 仅读 `Superblock` 与轻量 Manifest/顶级表（`O(1)` 耗时、有界内存），内部暂存严格受 `staging_budget`（默认 64–128 MiB）控制。
 
-未正常关闭文件（含 `seal` 写完 `/lifecycle` 但 `H5Fclose` 前崩溃的文件）必须通过显式只读恢复模式处理（正常重开必须拒绝，绝不原地修改或复制百 GB 源文件）：
+<a id="cmp-01"></a><a id="cmp-02"></a>
+### CMP-01 / CMP-02：无损压缩链与 Vulkan 优先 GPU 加速〔确定〕
 
-1. **强制子进程隔离与原地只读 VFD（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）**：恢复必须在独立受限只读子进程中运行，防止畸形/撕裂 HDF5 元数据触发内存越界拖垮宿主 `.NET` 进程；通过公开 `H5FDregister` 只读修补 VFD 在内存中清除 v3 superblock 偏移 `11` 状态位、处理 `EOA > EOF` 与跨 `[0..48)` 边界读并重算 `Jenkins lookup3`，保持源文件哈希逐字节不变。
-2. **联合 `.h5` + `.wal` 逐 Scan 核验**：以每个 Scan 有效 `commit`（优先于未同步的 `/lifecycle`）确立权威前缀 `N` 并联合校验 `.wal` 增量记录与各物理块 `stored_xxh3`；双槽提交全毁则判该 Scan 不可恢复（`N_r = 0`），不凭 extent 猜长度，不连带缩短其他完好 Scan；损坏块绝不降格为 `valid=0`。
-
-## 7. 读取语义与内存规模
-
-<a id="read-01"></a>
-### READ-01：独立和绑定访问〔确定〕
-
-Core I/O 每次请求指定一个 `Scan`、连续帧区间 `(start_frame, count)` 及一个或多个流组；支持识别 `FileInstanceUUID`、枚举 `Region`/`ScanGroup`/`Scan`/快照（不可默认“第一个或最新 Scan”，不跨 Scan 自动拼接原始波形），以及通过 `frames/cell_index` 按 `CellCoord` `O(log N)` 查回 `0~N` 帧号。等效条件下返回相同数据，读取永不修改文件。
-
-<a id="read-02"></a>
-### READ-02：边界校验与整体拒绝〔确定〕
-
-Core I/O 的空选择（`count == 0` 或空组清单）、帧越界、目标缓冲字节容量不足一律**整体拒绝**并返回明确错误码，严禁静默截断或补齐；`valid=0` 是正常数据状态（返回零填充和位图），I/O 或校验错误不降格为无效槽位。帧内流/声束/Tx/Rx/样本花式选择由调用方或可选上层辅助库在稠密结果上纯内存执行（不在 C11 存储 ABI 中维护）。
-
-<a id="read-03"></a>
-### READ-03：单一 `push` 读取原语与容量查询〔确定〕
-
-Core C11 ABI 将分析读取与 Batch 消费合并为单一连续区间 `push` 读取原语（可选帧元/位置输出缓冲指针，传 `NULL` 跳过；离散帧清单于 v0.2 增量追加）。跨流组采用**每组独立稠密缓冲**交付 `[B,K_g,S_g]` 样本与 `[B,ceil(K_g/8)]` 位图，并提供块几何与字节容量查询 API 对齐上位机预分配池（如 UMS `Batch-of-SoA`），不得要求全扫描驻内存。
-
-<a id="buf-01"></a>
-### BUF-01：`push` 缓冲所有权与 `staging_budget`〔确定〕
-
-Core C11 ABI **全面采用 `push` 所有权模型**（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md) 已取消原生 `poll` 借用状态机与 `.NET` `borrow_generation`）：调用方提供可写缓冲与 64 位字节长度（适配 `Batch-of-SoA` 与 >2 GiB 非托管内存），Reader 关闭或其他读取永不使已交付数据失效；高层托管绑定可基于 `push` 自行分配托管/池化缓冲提供便利接口。SDK 内部按 `staging_budget` 严格控制暂存内存上限（详见 [SDK_CONTRACT.md](SDK_CONTRACT.md#core-io-batch)）。
-
-<a id="cap-01"></a>
-### CAP-01：超 RAM 访问与 `O(1)` 打开〔确定〕
-
-支持大于 100 GB、工作集远超物理 RAM 的单文件：打开文件为 `O(1)`（不加载全量波形或全量 `sums` 表，不随 Scan 数或总帧数 N 线性增长）；读/写内部暂存受 `staging_budget` 与块组装上限严格约束；`CellCoord` 排序索引经 `O(log N)` 二分块读查回，不需全表驻内存。单 Frame 不提供帧内分块交付，单 Frame 或单条带超限显式拒绝。
-
-## 8. 压缩与解码
-
-<a id="cmp-01"></a>
-### CMP-01：无损压缩与精简内置编码链〔确定〕
-
-无损压缩须满足 [WAV-02](#wav-02)，且完整编码链与参数记录在标准 HDF5 filter 链，缺失解码器或不支持参数时明确报错。首版 SDK 静态内置且仅支持 **`none`**、**`shuffle + zstd`（默认 level 1–3）** 与 **`shuffle + lz4`（高吞吐可选，单块 `<= 1 GiB` 强约束 `n_blocks == 1`）**（`H5Z_FILTER_SHUFFLE`、`32015` Zstd、`32004` LZ4；静态 `H5Zregister` 并禁用外部动态插件加载，不内置 `deflate`），天然衔接 M4 GPU `nvCOMP` 解压。
-
-<a id="cmp-02"></a>
-### CMP-02：GPU 可选能力的声明〔确定，归 M4〕
-
-CPU 解码可读是基础保证，GPU 直接解压为独立可选加速能力（`D-06`）：只有当“磁盘压缩块 → 传输 → GPU 解码＋预处理逆变换＋尾块”全链路与 CPU 解码逐值一致并通过端到端测量后，方可声明支持。
-
-## 9. 运行时完整性核验与统一逻辑不变量
+- **内置无损编码链（`CMP-01`）**：
+  - `0 = none`（原始小端未压缩）；
+  - `1 = shuffle + lz4`（raw LZ4 block，无封装头，默认 Sub-Chunk **`32–64 KiB`**，**Vulkan 跨厂商 Compute 优先主力 + CUDA `nvCOMP` + CPU `liblz4` 三端通吃**）；
+  - `2 = shuffle + zstd`（标准 RFC 8878 独立帧，默认 level `1–3`，Sub-Chunk **`128–512 KiB`**，高压缩比归档 / CPU 多核 + CUDA `nvCOMP`）；
+  - `3 = shuffle + gdeflate`（**枚举预留，Batch 4 按需启用**：64 KiB tile 内 32 条独立比特流，面向跨厂商 Vulkan Compute `vkdeflate` / NVIDIA `VK_NV_memory_decompression` / CUDA `nvCOMP`）。
+  - 显式不内置 `deflate`。
+- **GPU 可选加速声明门槛（`CMP-02`，Batch 4）**：CPU 解码可读是基础保证；GPU 解压伴随层（**优先跨厂商 Vulkan Compute，其次 CUDA `nvCOMP`/GDS**）须验证“磁盘压缩 Sub-Chunk → 主机/设备传输 → GPU 解压 + GPU `unshuffle` + 边缘零填充”全链路与 CPU 逐位一致后方可声明支持。
 
 <a id="val-01"></a>
-### VAL-01：运行时核验与离线测试报告解耦〔确定〕
+### VAL-01：运行时核验与测试报告解耦〔确定〕
 
-按 [ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)，严格区分**运行时库核验**与**测试套件报告**：
-- **运行时库**：① `open_reader` 执行 `O(1)` 头/角色/能力位/双槽 `/lifecycle` 校验；② 每次 `push` 读逐块核验 `stored_xxh3`、filter mask、位图尾部位清零与 `*_valid` 域值；③ 提供独立的流式 `uss_verify_file()`（有界 O(1) 内存全扫所有对象、索引与物理块 `stored_xxh3`）。任何校验不匹配均为硬文件错误，绝不降格为 `valid=0`。
-- **测试报告格式**（`PASS / FAIL / NOT_RUN / BLOCKED / UNSUPPORTED`、Spec 哈希、test-only 标注）仅归验证套件（[SPEC_TEST_PLAN.md](SPEC_TEST_PLAN.md)），不耦合进运行时库数据结构。
+运行时库提供：① `open` 级 `Superblock`/版本/能力位校验；② 每次 `push` 读逐 Sub-Chunk / Zone 核验 `XXH3-64`、边界长度、位图尾部位清零与 `*_valid` 域值；③ 有界 $O(1)$ 内存流式 `uss_core_verify_file()`（可单独校验原始采集区指纹 `acquisition_seal_xxh3` 与全部块哈希）。任何校验不匹配均为硬文件错误，绝不降格为 `valid=0`。测试报告格式仅归测试套件（[SPEC_TEST_PLAN.md](SPEC_TEST_PLAN.md)）。
+
+---
 
 <a id="invariants"></a>
-### 本轮统一逻辑不变量
+## 5. 统一逻辑不变量（`U-01`–`U-16`）
 
-`U-01`–`U-16` 用于设计与验证追踪，不分配 wire 字段或错误码：
-
-| 规则 | 必须保持的性质 | 细节入口 |
+| 规则 | 必须保持的不变性质 | 入口 |
 |---|---|---|
-| <a id="u-01"></a>U-01 | HDF5 2.x 非 SWMR 写出 1.10–1.14 兼容格式；按扫描类型提供独立清晰 Schema，不靠 shape 猜测模式；不承诺 `h5py` 裸翻内部路径 | DOC-01、ID-01、MAP-01 |
-| <a id="u-02"></a>U-02 | Scan/事件/流组采集定义在 Scan 内固定只存一次；固定程序循环不产生逐帧配置历史 | PAR-01 |
-| <a id="u-03"></a>U-03 | 原始波形可追溯到 Frame、事件与接收输出（区分阵元与合成信号）；流静态属于唯一组；流不等同于硬件通道 | 逻辑模型、REC-01 |
-| <a id="u-04"></a>U-04 | 流组内 dtype/长度/采样解释固定，组间允许异构，整数原生无损、`f32` 按位无损，完整无歧义保留 `SignalDescriptor` | WAV-01/02 |
-| <a id="u-05"></a>U-05 | PA 同帧全部声束共用唯一帧级原始位置 `P_n`；显式 `pos_valid`/逐轴掩码、姿态约定、同步等级与 `crs_transforms` 刚体链 | POS-01/02、PA-01 |
-| <a id="u-06"></a>U-06 | FMC 显式固定 Tx/Rx 映射，行列不互换，互易对独立；单矩阵限于单个流组（首版预留） | FMC-01 |
-| <a id="u-07"></a>U-07 | 矩阵/流组/流/单波形共享同一来源；组内稠密交付，异构不强行补齐转换 | FMC-02 |
-| <a id="u-08"></a>U-08 | 原始波形槽位采用单一 LSB-first packed bitset，写入显式提交并校验尾部位零；有效全 0 保真、无效零填充，错误不降格为无效位 | STA-01、WRT-01、LIF-02 |
-| <a id="u-09"></a>U-09 | Core 连续 `push` 边界/容量校验整体拒绝；帧内选择留上层纯内存，保序保重复不改原始数据 | CORE-01、READ-02/03 |
-| <a id="u-10"></a>U-10 | 波形、位图、大块帧元、`CellCoord` 排序索引与固定定义关联一致；位置失败保全有效波形且禁用 `NaN` 猜无效 | READ-01、POS-01/02、META-01 |
-| <a id="u-11"></a>U-11 | Core 全走 `push` 所有权（有界 `staging_budget`、`O(1)` 打开）；原始与版本化旁路容器封存后均 Write-Once 不可变 | READ-01/03、BUF-01、CAP-01、SNAP-01 |
-| <a id="u-12"></a>U-12 | 原始采集历史与伴生快照不可篡改，仅特征不可被覆盖；合规、算法、性能与恢复分开验证 | WRT-02、RET-01、VAL-01 |
-| <a id="u-13"></a>U-13 | 中立容器分配不变 UUID，独立承载轻量 M:N `Region`、`ScanGroup` 与多 `Scan`；支持 `cancel_empty_scan` 且正常封存拒空壳；封存后不重开追加 | ID-01、SCAN-01/02、LIF-01/02 |
-| <a id="u-14"></a>U-14 | 多 Scan 原始结果独立并存，不隐式融合或替代；多区域拼接通过显式 `ScanGroup` 与多 Scan 快照表达 | SCAN-01/02、READ-01、SNAP-01 |
-| <a id="u-15"></a>U-15 | 双槽提交记录为可见范围唯一权威（全毁不可恢复）；非 SWMR + 外部 `.wal` + 低频 `fsync` + 独立子进程隔离恢复保障 `stored_xxh3` 验通；写失败禁重试禁补写未 Flush 尾部 | WRT-01–03、IO-01、LIF-01/02、MAP-02 |
-| <a id="u-16"></a>U-16 | 进程内 HDF5 元数据串行、只读 chunk I/O 锁外并发；同一对象不并发；多进程只读已封存文件；写期间经 OS 文件 ID + 哨兵字节锁拒绝同/跨进程 Reader | CORE-01、BUF-01 |
+| U-01 | 原生 Append-Only 双区单文件容器；按扫描类型提供独立清晰 Schema，不靠 shape 猜测模式；无 HDF5/Vulkan/CUDA 硬依赖 | DOC-01、ID-01、MAP-01 |
+| U-02 | Scan/事件/流组定义在 Scan 内固定只存一次；固定程序循环不产生逐帧配置历史 | PAR-01 |
+| U-03 | 原始波形可追溯至 Frame、事件与接收输出（区分单阵元与波束合成）；流静态属于唯一流组 | 逻辑模型、REC-01 |
+| U-04 | 流组内 dtype/长度/采样解释固定，组间可异构；整数原生无损、`f32` 按位无损，`SignalDescriptor` 无歧义 | WAV-01/02 |
+| U-05 | PA 同帧共用唯一帧位置 `P_n`；显式 `pos_valid`/逐轴掩码、姿态约定、Open NDE `(U,V,W)` 与 `crs_transforms` | POS-01/02、PA-01 |
+| U-06 | FMC 显式固定 Tx/Rx 映射，行列不互换、互易对独立、单矩阵限单流组（Batch 4 启用） | FMC-01 |
+| U-07 | `uss_views` 与 `uss_core` 共享同一原始来源；B/D/S/A 视图与底层切片逐值一致，不改写原始数据 | ACCESS-01、FMC-02 |
+| U-08 | `uint32` 对齐 LSB-first 位图显式提交并验尾部位零；有效全 0 保真、无效零填充、空子块哨兵等价全零；损坏不降格为无效位 | STA-01、MAP-01 |
+| U-09 | 连续/离散 `push` 边界与容量校验整体拒绝；离散清单保序保重复；`staging_budget` 内失败目标逐字节不变 | IO-01、READ-01–03 |
+| U-10 | 波形、位图、`FrameMeta` Zone Map、分块校验 `CellIndex` 与固定定义关联一致；位置失效保全波形禁 `NaN` 猜无效 | POS-01/02、READ-01 |
+| U-11 | 全走 `push` 所有权（无 `poll`）；`O(1)` 打开、有界内存；GPU 直通严格满足 4 KiB Shard / 16B Sub-Chunk / `std430` / `uint32` 位图对齐 | BUF-01、CAP-01、CMP-01 |
+| U-12 | 原始采集区封存后永久只读且 `acquisition_seal_xxh3` 不变（禁续扫）；尾部扩展纯追加不可覆写历史；快照来源不可篡改 | SNAP-01、LIF-01 |
+| U-13 | 中立容器分配不变 UUID，承载轻量 M:N `Region`、`ScanGroup` 与多 `Scan`；支持 `cancel_empty_scan`，正常封存拒空壳，引线拒 `CANCELLED_EMPTY` | ID-01、SCAN-01/02 |
+| U-14 | 多 Scan 原始结果独立并存不隐式融合；拼接图联动 B/D 切面限于来源 Scan；跨系统复核显式指定版本/旁路并验 UUID | SCAN-01、SNAP-01、ACCESS-01 |
+| U-15 | 双槽 `Superblock[0/1]` 为提交唯一权威；零外部 `.wal`；高频 Flush 覆盖进程崩溃、低频里程碑强制 `fsync`；写失败禁重试；`RECOVER_READONLY` 不改原件 | MAP-02、WRT-01–03、LIF-02 |
+| U-16 | 零全局库锁，多线程/多进程自由并发 `pread`/`ReadFile`；写者间 OS 排他哨兵锁互斥；同/跨进程 `LIVE_READ` 快照隔离零阻塞 | CORE-01 |
+
+---
 
 <a id="open-items"></a>
-## 10. 待定项登记与闭合门槛
+## 6. 剩余待补输入与后置项总表
 
-下表是全库唯一 `D-01`–`D-19` 状态登记表（详细推进清单见 [DECISION_DIRECTIONS.md](DECISION_DIRECTIONS.md)）：
+随 HDF5 退役与 `ADR-0024` 拍板，原 `D-01`/`D-05`/`D-07`/`D-08`/`D-10`/`D-11`/`D-12`/`D-15`/`D-16`/`D-18` 均已闭合或移出范围；仅保留以下待补真实设备输入与 Batch 3/4 后置演进项（推进细节见 [DECISION_DIRECTIONS.md](DECISION_DIRECTIONS.md)）：
 
-| 编号 | 当前状态 | 已定结论与剩余缺口 | 权威依据 |
+| 编号 | 状态 | 剩余内容 | 目标批次 |
 |---|---|---|---|
-| D-01 | **已闭合（Wire 1.0 r2 落盘）** | 大块合并 `frames/meta`（`F_meta_chunk`）、5 种内置位置模式（去 `CUSTOM_STRUCT`）、`pos_valid` + 编码器逐轴有效掩码、姿态约定、`crs_transforms`、同步等级、`CellCoord` + 排序索引及标准附加列已定 | ADR-0019 / 0021 |
-| D-02 | **dtype 已闭 / 规模待事实** | 首发 `dtype` 已定 `{i8..u32, f32}`；仍需真实 UMS 设备最大 Frame 字节数、持续速率与全链路峰值内存预算 | ADR-0019 |
-| D-03 | **布局已闭 / 权重待事实** | `(F_chunk, K_chunk, S)` + 大块 `F_meta_chunk` + `CellCoord` 排序索引已定（离散清单留 v0.2）；仍需五类场景权重与延迟/吞吐门槛 | ADR-0017 / 0021 |
-| D-04 | **编解码与分块已闭 / M3 校准** | 内置 `none` / `shuffle+zstd`（默认）/ `shuffle+lz4`（单块 `<=1 GiB`）及默认 1–4 MiB 目标块已定；M3 按实测校准默认值 | ADR-0017 / 0019 / 0021 |
-| D-05 | **机制已定 / M2 EA 压测复核** | 正式选定非 SWMR 只写一次 + 外部临时 `.wal` + 低频 `fsync` + 独立恢复子进程隔离；M2 须完成 Extensible Array `>=20,000` 块 + dense group + 大快照 SIGKILL 实测 | ADR-0018 / 0021 |
-| D-06 | **后置（M4 可选）** | GPU `nvCOMP` 完整 filter 链解压一致性与端到端对比（不阻塞 Core M3） | CMP-02 |
-| D-07 | **Wire r2 草案已出 / 待薄切片验证** | 单一 `stored_xxh3`、HDF5 `v1.10–v1.14` 兼容写出（取消 1.14 双实现门禁）、三轴版本解耦、`WIRE_FORMAT.md r2` 已就位；待 M2 C++20 薄切片实测收敛 | ADR-0005 / 0021 |
-| D-08 | **已闭合** | LSB-first packed bitset（尾部位清零校验）、Writer/Scan 级严格模式已定 | ADR-0003 / 0019 |
-| D-09 | **分层与必填核已闭 / 实机物理表待核对** | 最小解码核走强类型 C11 结构体，ASTM E2339/**E2663** & NeXus 可选物理表（水浸/多探头/2D-TCG/PCS）走宽容 JSON Schema；待对照首批单晶/PA 实机参数核对 | ADR-0017 / 0021 |
-| D-10 | **极简合同已闭 / 紧接起草 `uss.h`** | `push`-only 单一读原语（去 `poll`/纯选择层）、`staging_budget`、`cancel_empty_scan()` 与状态机已定；紧接产出极简 `uss.h` | ADR-0010 / 0021 |
-| D-11 | **已闭合（Wire 1.0 r2 落盘）** | 轻量 M:N `Region`（去树环检测）、逻辑拼接组 `ScanGroup`、多目标 `reinspection_targets[]`（含可选跨文件 `target_file_uuid` 轻引线）已定 | ADR-0017 / 0021 |
-| D-12 | **已闭合 / Windows 前移至 M2** | C++20 + 极简 C11 ABI 静态单库（`H5dont_atexit`/低 `glibc`/`/MT`）+ `.NET`（`net10.0`/`net48`）+ 哨兵锁协议已定；Windows + `.NET 4.8` 烟雾闭环前移至 M2；Python 归 M4 | ADR-0020 / 0021 |
-| D-13 | **明确后置** | 混合扫描与多独立运动探头位置模型 | ADR-0017 |
-| D-14 | **明确后置** | HMC/PWI/Sparse 部分矩阵与跨组异构矩阵（`FMC` 预留） | ADR-0009 / 0017 |
-| D-15 | **已关闭** | 段内暂停同 Scan；封存后不重开追加（跨文件续扫留 `continuation_of_file_uuid` 引线） | ADR-0016 / 0021 |
-| D-16 | **已闭合（Wire 1.0 r2 落盘）** | 1..N Scan 绑定、多次追加伴生快照、共享/按层状态与来源、版本化旁路文件名 + 原子指针切换已定 | ADR-0017 / 0021 |
-| D-17 | **独立扩展层（M4）** | 旁路 3D 空间索引与可插拔多回波代表选择（只消费 Core 只读 API） | ADR-0016 |
-| D-18 | **独立扩展层（M4）** | 窗口选峰扩展（前沿成对输出位置/时间与幅值，等用户算法参考） | ADR-0016 |
-| D-19 | **明确后置（已留轻量引线）** | 多文件集合解析与跨文件联合查询（Wire 1.0 已预留 `target_file_uuid` / `continuation_of_file_uuid` 元数据指针） | ADR-0015 / 0021 |
-
-<a id="closure-gates"></a>
-### 待定项的阶段闭合门槛
-
-推进里程碑状态统一维护于 [SPEC_TEST_PLAN.md](SPEC_TEST_PLAN.md#milestones)：
-
-| 阶段 | 须闭合的 D 项与硬性证据 |
-|---|---|
-| **M2（极简 `uss.h` 与代码驱动薄垂直切片）** | 产出极简 `uss.h`；构建 Linux x64 + **Windows MSVC（含 `.NET 4.8` 烟雾调用）** 静态自包含单库薄切片（非 SWMR + 外部 `.wal` + 锁外并发 `pread` + 哨兵锁 + 独立恢复子进程）；完成 Extensible Array `>=20,000` 块 + dense group + 大快照 SIGKILL 恢复实测（`D-05`）；补齐首批真实单晶/PA 设备字段与规模上限（`D-02`/`D-09`） |
-| **M3（Core 首版全面验收）** | 完成单晶/PA 全波、逻辑拼接组、排序 `CellCoord` 索引、伴生/版本化旁路快照、`.NET 10` & `.NET 4.8` 绑定验收（`D-12`）；完成真实波形默认块/压缩校准（`D-03`/`D-04`）、>100 GB 超 RAM 与故障恢复门禁；`1.0-rc` 启用 `SONAME`/`abidiff` 门禁 |
-| **M4（扩展、流式特征与后续）** | 逐帧流式混合保留（`wave_and_feature`）与 `FeatureOnly`、`FMC`、独立扩展层（`D-17`/`D-18`）、官方 Python 绑定、GPU `nvCOMP` 直接解压（`D-06`）及 `D-13`/`D-14`/`D-19` 按需演进 |
-
-## 11. 契约修订流程
-
-按“候选规则 → 正反样例 → 薄切片实测 → 修订契约”迭代；变更须注明需求依据、数据影响与旧实验适用性，理由写入 `docs/decisions/`（[ADR-0007](decisions/0007-documentation-structure.md)）。禁止在测试代码或外部文档维护隐含第二套规范。
+| **D-02** | **待实机事实输入** | 首批单晶/PA 设备典型与最大 `K_g`、`S_g`、单帧字节数、写入峰值带宽及全链路内存门槛 | Batch 1–2 校准上限常量 |
+| **D-03 / D-04** | **机制已闭 / 待实测校准** | 两级 Shard/Sub-Chunk 默认粒度（`K_tile`、`32–64 KiB` LZ4 vs `128–512 KiB` Zstd）在真实 A/B/D/S 负载上的实测微调 | Batch 1–2 实测校准 |
+| **D-09** | **必填核已闭 / 物理表待核对** | 对照首批真实单晶与相控阵（含水浸/喷水）采集方案核对 E2339/E2663 可选物理表完备性，供 `1.0` 冻结 | Batch 1–2 联调冻结 |
+| **D-06** | **Batch 4 可选加速** | Vulkan Compute（优先：`LZ4`/可选 `GDeflate` + `unshuffle` + `VK_NV_memory_decompression`）与 CUDA `nvCOMP`/GDS 伴随层端到端验收 | Batch 4 |
+| **D-17** | **Batch 2 内部落地** | 3D 空间索引数据结构（如量化网格/R-Tree/BVH 序列化格式）与默认内置多回波代表策略清单 | Batch 2（`uss_views`） |
+| **D-13 / D-14 / D-19** | **明确后置** | 多独立运动探头（`D-13`）、部分/跨组 FMC 矩阵（`D-14`）、多文件联合查询引擎（`D-19`，容器已留轻量 UUID 指针） | Batch 4+ 按需 |

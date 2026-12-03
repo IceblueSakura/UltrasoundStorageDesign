@@ -1,122 +1,148 @@
-# SDK Core 首版工程合同、接口边界与交付规格
+# SDK 双层工程合同、C11 ABI 边界与交付规格
 
-状态：已依据 [ADR-0010](decisions/0010-public-api-stability.md) 与 [ADR-0017～ADR-0021](decisions/README.md) 完成 Core 首版工程定型与减痛重构（对应 Spec `0.3-draft` 与 [WIRE_FORMAT.md](WIRE_FORMAT.md) `1.0-draft r2`）；本文件作为 [DATA_SPEC.md](DATA_SPEC.md) 的工程配套规范，集中规定首版支持 Profile、极简 `push`-only C11 ABI 与状态机合同、锁与跨平台加固、`.NET` 绑定及版本门禁，不重复数据模型正文。
+状态：已依据 [ADR-0024](decisions/0024-native-append-only-container-sharding-and-layered-views.md) 定型（配套 Spec `0.4-draft`、[WIRE_FORMAT.md](WIRE_FORMAT.md) `1.0-draft` 与 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)）。本文集中规定分批交付矩阵、CMake 双层构建隔离、`uss_core.h` / `uss_views.h` 边界与状态机、OS 写锁与并发 I/O、`.NET`/Python/`uss-cli` 规范及版本门禁。
 
 ---
 
 <a id="scope-matrix"></a>
-## 1. Core 首版交付范围矩阵（`ADR-0017` / `ADR-0020` / `ADR-0021`）
+## 1. 分批次交付矩阵（排期 C）
 
-| 能力面 | 首版（M2 薄切片 / M3 交付） | 预留 / 后置（不阻塞 Core M3） |
+| 批次 | 目标模块与核心交付 | 验收重点 |
 |---|---|---|
-| **扫描模式与保留** | **单晶（`SingleProbe`）**、**相控阵（`PhasedArray`）** 全波（`full_wave`）+ 伴生/旁路 C 扫快照 | `FeatureOnly`（仅特征）、逐帧流式硬件特征（`wave_and_feature`）与 `FMC` 归 M4 统一设计；混合扫描（`D-13`）、部分/跨组矩阵（`D-14`）后置 |
-| **容器、拼接与快照** | 中立容器（`FileInstanceUUID`、轻量 M:N `Region`、逻辑拼接组 `ScanGroup`、多 `Scan`/`EndStatus`、可选跨文件复检/续扫轻引线）+ `FileOpen` 下多次追加伴生快照 + 版本化 Write-Once 旁路容器（1..N Scan、按层状态/来源） | 跨文件联合查询引擎与多文件集合解析（`D-19`）后置 |
-| **分析与空间扩展** | Core 原生按触发区间连续 `push` 读 + `CellCoord` 排序索引 `O(log N)` 查回 `0~N` 帧 + 规范子集 | 离散帧清单 `frame_indices[]`（v0.2 增量追加）；纯内存帧内选择留上层；独立只读扩展层（M4）：3D 旁路空间索引与可插拔多回波选择（`D-17`）、窗口选峰取值（`D-18`） |
-| **编解码与加速** | CPU 基础路径（`none`、`shuffle+zstd`、`shuffle+lz4`）+ 单一 `stored_xxh3` 逐块校验 | GPU `nvCOMP` 完整编码链直接解压（`D-06`）归 M4 |
-| **语言与平台交付** | **极简 `push`-only C11 ABI 原生库 + `.NET` 多目标绑定（`net10.0` + `net48`，x64）**；Linux x64 与 **Windows MSVC + `.NET 4.8` 烟雾闭环前移至 M2** | **Python 官方绑定延后至 M4**（测试期可用临时 `ctypes` 脚本） |
+| **Batch 1** | **完整 `uss_core` 底层引擎 + `uss-cli` + Linux/Windows `.NET 4.8` & `net10.0` 闭环** | 原生 Append-Only 双区单文件、两级 Shard/Sub-Chunk、连续+离散裁切 `push` 读、GPU 原始压缩直通原语、`LIVE_READ` 边写边读、`RECOVER_READONLY` 崩溃直读、单晶/PA 全波、伴生/尾部/旁路快照、`CellIndex` + Zone Map、`ARCHIVE_LOCKED`、`uss-cli`（`inspect`/`verify`/`recover`/`compact`） |
+| **Batch 2** | **完整上层 `uss_views` 领域层（含 C++ / `.NET` 薄封装）** | `ReadAScan` / `ReadSScan` / `ReadBScan` / `ReadDScan` / `ReadCScanSnapshot`（像素追 A 波）、多核 SIMD `SignalDecoder`、`crs_transforms` 刚体链工具、3D 空间索引构建（追加至尾部或旁路）与可插拔多回波代表选择 |
+| **Batch 3** | **Python 生态 + 规模/可靠极限验收** | 官方 Python 绑定（零拷贝 `numpy` A/B/C/D/S 视图）、>100 GB 超 RAM / 随机 `SIGKILL` / 跨进程 SWMR / `libFuzzer` 解析安全压测、可选 `.nde` 互转工具 |
+| **Batch 4** | **全模式家族 + Vulkan 优先 / CUDA 其次 GPU 解压伴随层** | `FMC`、`FeatureOnly` / `wave_and_feature`（流式硬件特征与选择性留波）；跨厂商 Vulkan Compute（SPIR-V：`LZ4`/可选 `GDeflate` + `unshuffle`，N 卡可选 `VK_NV_memory_decompression`）及 CUDA `nvCOMP` + GDS 端到端一致性与吞吐基准 |
 
 ---
 
-<a id="encoding-profile"></a>
-## 2. 首版数据与物理编码 Profile（`ADR-0017` / `ADR-0019` / `ADR-0021`）
+<a id="build-architecture"></a>
+## 2. CMake 双层物理隔离与静态自包含分发
 
-精确 HDF5 路径、复合类型偏移与外部 `.wal` 帧格式见 [WIRE_FORMAT.md](WIRE_FORMAT.md)。
-
-| 维度 | 首版已定选型 | 关键约束与依据 |
-|---|---|---|
-| **底层格式兼容** | HDF5 2.x 非 SWMR 写出 `v1.10–v1.14` 兼容格式 | 不使用 2.0 专有特性与 SWMR；单 chunk `< 4 GiB`；不承诺外部 `h5py` 裸翻内部路径，**取消 HDF5 1.14 独立读取器双实现门禁**（[ADR-0005](decisions/0005-file-format-range.md)、[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)） |
-| **支持 `dtype`** | `{i8, u8, i16, u16, i32, u32, f32}` | 整数原生无损；`f32` 按 IEEE-754 逐位无损保真；显式拒绝 `f64` 与复数 |
-| **逐块校验和** | 单一 **`stored_xxh3`（`XXH3-64`）** | 仅存并校验磁盘存储字节的 `XXH3-64`（取消冗余 `decoded_xxh3` 与冷开 `O(N)` `sums_chain`，实现严格 `O(1)` 打开，[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)） |
-| **内置压缩链** | `none`、**`shuffle+zstd`（默认 level 1–3）**、`shuffle+lz4`（高吞吐可选） | 不内置 `deflate`；使用标准注册 HDF5 filter ID（`H5Z_FILTER_SHUFFLE`、`32015` Zstd、`32004` LZ4），单块 `shuffle_lz4 <= 1 GiB` 强约束 `n_blocks == 1`，静态 `H5Zregister` 并衔接 M4 `nvCOMP` |
-| **物理分块与帧元解耦** | 波形 `(F_chunk, K_chunk, S)` + 帧元独立大块 `F_meta_chunk`（4096–16384 帧） | 波形单条 `S` 维不切分，默认 `K_chunk = K`、1–4 MiB 目标块；全部帧级定长元数据合并打包至单一 `frames/meta` 大块数据集，消除 8B 微块 300% 校验膨胀；启用 `CellCoord` 时在 `complete_scan()` 写出不可变排序索引 `frames/cell_index` |
-| **位置与帧记录** | `NONE` 或 5 种空间位置模式 + 逐轴有效掩码 + `CellCoord` + `required/nullable` 附加列 | 支持 `NONE` 或 `ENCODER_I64`（带逐轴 `pos_axis_valid_mask`）/ `CARTESIAN_2D/3D` / `POSE_6D_EULER/QUAT`（明确旋转与变换方向），取消 `CUSTOM_STRUCT`；启用位置带 `pos_valid`（不用 `NaN` 猜无效）；支持 `region_index` / `pass_index` / `scan_direction` 语义列 |
-| **有效性位图** | **LSB-first packed bitset** | 每帧每流组 `ceil(K_g / 8)` 字节，高尾部位清零校验；严格模式按 Writer/Scan 选项开启 |
-| **写入保护与恢复** | **非 SWMR 只写一次 + 外部临时 `.wal` + 低频 `fsync` + 子进程隔离恢复** | 满块直接 `H5Dwrite_chunk` 写入 `.h5`；Flush 增量追加至 `<file>.uss.wal`（零死空间、零重写放大，封存删 `.wal`）；`complete_scan` / `seal` / 旁路提交强制 `fsync`/`FlushFileBuffers`；`LIF-02` 强制独立恢复子进程通过只读修补 VFD 原地恢复（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)） |
+1. **双模块严格解耦**：
+   - `uss_core`（静态库 target）：实现单文件容器、编码、索引、并发 I/O 与验证，对外公开唯一纯 C11 头文件 `include/uss_core.h`。
+   - `uss_views`（静态库 target）：实现 A/B/C/D/S 视图、SIMD 物理换算与 3D 空间索引，**在 CMake 中严格仅链接 `uss_core` 公开接口**（严禁 `#include` `uss_core` 内部私有头，不触碰磁盘布局），对外公开 `include/uss_views.h`。
+   - 发行共享单库（Linux `libuss.so` / Windows `uss.dll`）：将 `uss_core` + `uss_views` 与静态依赖打包为一个自包含单库（库体积目标 `< 1–2 MB`），仅导出 `uss_core_*` 与 `uss_views_*` 符号，隐藏全部第三方符号。
+2. **极简第三方依赖（零 HDF5 / 零 Vulkan / 零 CUDA 硬链接）**：
+   - 仅静态链接 `libzstd`、`liblz4`、`xxhash` 与轻量 JSON 解析器（如 `yyjson`）；
+   - GPU 解压伴随层（Batch 4）作为独立可选动态模块或按需加载组件，绝不让无独显工控机无法加载 `uss.dll`/`libuss.so`。
+3. **跨平台发行基线**：
+   - Linux x64：锁定低 `glibc` 容器（如 `manylinux_2_28`），启用 `-static-libstdc++ -static-libgcc -fvisibility=hidden -Wl,--exclude-libs,ALL`；
+   - Windows x64：MSVC **`/MT` 静态 CRT** + `.def` 显式导出表，全路径统一以 UTF-8 转 UTF-16 调用 Win32 `*W` API（支持非 ASCII 中文路径与 `\\?\` 长路径）。
 
 ---
 
 <a id="c-abi-lifecycle"></a>
-## 3. 公开 C11 ABI 原则与生命周期状态机（`API-01` / `ADR-0010` / `ADR-0021`）
+## 3. 双层纯 C11 ABI 契约与生命周期状态机
 
-<a id="c-abi-rules"></a>
-### 3.1 极简 C11 ABI 硬性边界
-1. **唯一稳定边界与分层传参**：原生库仅通过纯 C11 头文件 `uss.h` 导出 `uss_*` 符号（不透明句柄、无 HDF5/C++ 类型与异常泄漏）。**最小解码必填核**（`SignalDescriptor`、流组、聚焦法则、位置声明等）通过强类型 C11 结构体传入；**ASTM E2339/E2663 + NeXus 可选物理表与 `VendorExtension`** 通过 UTF-8 JSON（配机读 JSON Schema）传入，v0.x 宽容演进、1.0 冻结（[ADR-0021](decisions/0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md)）。
-2. **64 位与显式缓冲**：帧号、偏移、计数、容量一律使用 `uint64_t` / `int64_t`；调用者缓冲统一采用 `(void* ptr, uint64_t byte_len)` 描述并校验字节容量（适配 >2 GiB 非托管缓冲）。
-3. **可扩展选项结构体**：以 `uint32_t struct_size` 开头，新字段仅尾部追加；未识别 `flags` 位必须报错。
-4. **错误码与提交状态分离**：错误码数值与稳定分类发布后不复用不变义；所有写入类调用除错误码外**必须独立报告提交状态**（`COMMITTED` / `NOT_COMMITTED` / `UNKNOWN`），防止托管封装异常引发调用方盲重试。
+### 3.1 C11 ABI 通用铁律（`API-01` / `ADR-0010`）
+1. 不透明句柄（`uss_writer_t*`、`uss_appender_t*`、`uss_reader_t*`、`uss_sidecar_writer_t*`），不暴露任何 C++ 类型或异常（全部 `extern "C"` 入口内捕获异常转错误码）。
+2. 所有偏移、帧号、计数与缓冲字节数统一用 `uint64_t` / `int64_t`；调用方缓冲统一用 `(void* ptr, uint64_t byte_len)` 描述并校验容量（适配 >2 GiB 非托管缓冲与 Vulkan/CUDA 映射内存）。
+3. 全部选项结构体以 `uint32_t struct_size` 开头，尾部追加演进；未识别 `flags` 位立即报错 `USS_ERR_UNSUPPORTED_FLAG`。
+4. **错误码与提交状态分离**：稳定错误码按大类分段（`0 = OK`, `1xx = 参数/状态`, `2xx = 边界/容量/暂存预算`, `3xx = I/O/锁`, `4xx = 格式/版本/能力不支持`, `5xx = 校验/损坏`）；全部写入与提交类函数均通过 `uss_commit_status_t* out_commit` 独立返回 `USS_COMMIT_COMMITTED / NOT_COMMITTED / UNKNOWN`。
+5. **元数据对称读出原则**：高频标量/定长描述（容器摘要、Scan 摘要、流组布局、`SignalDescriptor`、位置声明）直接填调用方栈结构体；含嵌套变长数组的完整定义（`ContainerMeta`、`Region`、`ScanGroup`、`ScanDefinition`、`SnapshotDefinition`）通过两段查长/填充接口导出只读 UTF-8 JSON 字节，彻底避免纯 C11 嵌套指针树内存释放负担。
 
-<a id="lifecycle-state"></a>
-### 3.2 Write-Once 生命周期、`cancel_empty_scan` 与故障状态转移（`LIF-01` / `ADR-0021`）
+### 3.2 四条完整生命周期状态机
 
 ```mermaid
 stateDiagram-v2
-    [*] --> FileOpen: create_writer (创建容器/声明 Region)
-    FileOpen --> FileOpen: declare_region / declare_scan_group / write_companion_snapshot (支持按 Scan 多次追加不可变快照)
-    FileOpen --> ScanActive: begin_scan (创建 Scan 与外部 .wal)
-    ScanActive --> ScanActive: append / flush (写满块入 .h5 + 增量追加 .wal)
-    ScanActive --> FileOpen: complete_scan (需 N>=1; 写尾块与可选 cell_index + fsync + 清理 .wal)
-    ScanActive --> FileOpen: cancel_empty_scan (仅限 N==0; 废弃空 Scan 回退 FileOpen + 清理 .wal)
-    FileOpen --> Sealed: seal (需 n_scans_completed>=1; fsync + H5Fclose + 删 .wal)
-    ScanActive --> WriteFailed: 任一写/Flush/完成 I/O 错误
-    FileOpen --> WriteFailed: 任一写/快照/封存 I/O 错误
-    WriteFailed --> SealedWithFailure: seal_with_failure (需 n_scans_completed>=1 或已有已提交帧; 禁补写未 Flush 尾部; 深度校验后封存)
-    WriteFailed --> Aborted: abort_and_close (放弃关闭; 0 帧无成果直接删除)
-    FileOpen --> Aborted: abort_and_close
-    ScanActive --> Aborted: abort_and_close (未封存关闭 -> 若保留则交 LIF-02 子进程)
-    Sealed --> [*]
-    SealedWithFailure --> [*]
-    Aborted --> [*]
+    state "① 原始采集容器 (uss_writer_t)" as Acq {
+        [*] --> FileOpen: create_acquisition (写 ContainerMeta + SB[0])
+        FileOpen --> FileOpen: declare_region / declare_scan_group / write_companion_snapshot
+        FileOpen --> ScanActive: begin_scan (写 SCAN_DEF + INDEX_DELTA + SB)
+        ScanActive --> ScanActive: append_frames / flush (变长 Shard/Zone + INDEX_DELTA + SB)
+        ScanActive --> FileOpen: complete_scan (需 N>=1; 写尾块+CellIndex + fsync + SB)
+        ScanActive --> FileOpen: cancel_empty_scan (仅 N==0; 标记 CANCELLED_EMPTY + fsync + SB)
+        FileOpen --> Sealed: seal (需 n_scans_completed>=1; 写 Manifest + 锁采集区指纹 + fsync)
+        ScanActive --> WriteFailed: 任一写/Flush/完成 I/O 错
+        FileOpen --> WriteFailed: 任一写/快照/封存 I/O 错
+        WriteFailed --> SealedWithFailure: seal_with_failure (非空; 毫秒级验索引链 + 写失败封存 SB)
+        WriteFailed --> Aborted: abort_and_close / seal_with_failure 写 SB 再失败 (交 RECOVER_READONLY)
+        FileOpen --> Aborted: abort_and_close
+        ScanActive --> Aborted: abort_and_close
+    }
+
+    state "② 尾部扩展追加 (uss_appender_t)" as Ovl {
+        [*] --> OverlayOpen: open_overlay_appender (要求 SEALED/SEALED_WITH_FAILURE 且 archive_locked==0 + 排他写锁)
+        OverlayOpen --> OverlayOpen: append_snapshot / append_spatial_index_3d (EOF 后纯追加 + fsync + 切 SB)
+        OverlayOpen --> ArchiveLocked: lock_archive (置 archive_locked=1 + fsync + 切 SB)
+        OverlayOpen --> OverlayClosed: close
+        OverlayOpen --> OverlayFailed: 写 I/O 错 (禁重试，仅 close；旧提交完好)
+    }
+
+    state "③ 同构独立旁路 (uss_sidecar_writer_t)" as Sidecar {
+        [*] --> SidecarOpen: create_overlay_sidecar (强绑 source_file_uuid + 可选 seal_xxh3)
+        SidecarOpen --> SidecarOpen: append_snapshot / append_spatial_index_3d
+        SidecarOpen --> SidecarSealed: seal (需 n_overlay_entries>=1 + fsync)
+        SidecarOpen --> SidecarAborted: abort_and_close / I/O 错
+    }
 ```
 
-关键硬约束（具体 `uss.h` 签名在 M2 紧接落地，`D-10`）：
-- **非空对象与空 Scan 取消**：`complete_scan` 要求 `N >= 1`；若进入 `ScanActive` 后在首帧前中止（`N == 0`），调用 **`cancel_empty_scan()`** 安全回退 `FileOpen`，保障同文件内已完成的先序 Scan 可继续正常 `seal()`（消除状态机死锁）。正常 `seal()` 要求 `n_scans_completed >= 1` 且无活动 Scan；文件内合法保留已声明未采集的空 `Region`。
-- **写失败态禁重试且禁补写未 Flush 尾部**：进入 `WriteFailed` 后一律拒绝继续追加或原位重试；`seal_with_failure` 须满足全文件存在至少 1 个已完成 Scan 或已有已提交/已 Flush 帧（禁封存 0-Scan 空壳），且**不得**向已报错的 HDF5 句柄补写未 Flush 内存尾部，也不能降级已 `COMPLETED` 的 Scan。
-- **多次追加伴生快照与版本化旁路更新**：`FileOpen` 态允许在每次 `complete_scan()` 后追加不可变伴生快照（支持绑定 1..N 个 Scan 与按层独立 `status`/`source`）；封存后永久只读不可改写。离线派生快照写入独立 Write-Once 旁路容器，Windows 推荐**不可变版本化文件名 + 原子指针文件**规避 UMS 边看边重算共享锁冲突（[WIRE_FORMAT.md §10.2](WIRE_FORMAT.md#snapshots-wire)）。
+- **④ 只读视图（`uss_reader_t`）三种显式打开意图**：
+  - `USS_OPEN_SEALED_ONLY`（默认）：仅接受 `SEALED` 与 `SEALED_WITH_FAILURE`，拒绝 `LIVE_WRITING`；支持可选挂载 0..N 个同构旁路文件（核对 `source_file_uuid`）。
+  - `USS_OPEN_LIVE_READ`：允许打开 `LIVE_WRITING`（同/跨进程无锁快照隔离），调用 `uss_core_reader_refresh()` 原子加载最新 `Superblock` 与新增 `INDEX_DELTA`。
+  - `USS_OPEN_RECOVER_READONLY`：原地零修改打开任意未封存崩溃文件，按最新有效 `Superblock` 槽读取已提交前缀并可逐 Scan 输出诊断报告。
 
 ---
 
-<a id="core-io-batch"></a>
-## 4. 极简 `push`-only Core I/O、并发读与暂存预算合同（`READ-01～03` / `BUF-01` / `ADR-0021`）
+<a id="api-surface"></a>
+## 4. `uss_core.h` 与 `uss_views.h` 核心接口分区
 
-### 4.1 统一 `push` 读取原语（无 `poll`、无 C ABI 纯选择层）
-- **单一读取原语**：Core C11 ABI **彻底取消 `poll` 借用状态机与纯内存帧内选择层**，并将“分析读取”与“Batch 读取”统一为单一连续区间 `push` 原语 `uss_read_frames_push(...)`（选定 `Scan`、连续区间 `(start_frame, count)`［`count >= 1`］及一个或多个流组；帧元/位置/附加列输出缓冲指针传 `NULL` 即跳过）。
-- **跨组与错误语义**：多流组采用**每组独立稠密缓冲**交付 `[B, K_g, S_g]` 样本与 `[B, ceil(K_g / 8)]` LSB-first 位图；空选择、局部越界或目标缓冲字节容量不足一律**整体拒绝**，不触碰目标缓冲。
-- **渐进扩展**：离散帧清单 `frame_indices[]` 延后至 v0.2 作为增量只读函数追加；帧内流/声束/样本花式索引由调用方在稠密内存或可选托管辅助层完成。
-- **块几何与容量查询**：提供只读查询 API 返回指定 `Scan`/流组的 `(F_chunk, K_chunk, S_g)`、`F_meta_chunk` 及单帧/指定 Batch 的精确字节容量，供调用方（如 UMS `Batch-of-SoA` 批租约池）按块边界对齐 `push` 槽位。
+### 4.1 底层 `uss_core.h`（Batch 1 完整落地）
+- **自省与错误**：`uss_core_get_version()`、`uss_core_query_capabilities()`、`uss_core_error_name()`。
+- **采集写入**：`create_acquisition`、`declare_region`、`declare_scan_group`、`begin_scan`、`append_frames`、`flush`、`complete_scan`、`cancel_empty_scan`、`write_companion_snapshot`、`seal`、`seal_with_failure`、`abort_and_close`。
+- **尾部扩展与同构旁路**：`open_overlay_appender`、`appender_write_snapshot`、`appender_write_extension_blob`（供 `uss_views` 写入 3D 索引）、`appender_lock_archive`、`appender_close`；以及 `create_overlay_sidecar` 对应写/封存接口。
+- **读取、刷新与旁路挂载**：`open_reader(path, open_flags, ...)`、`reader_attach_sidecar(reader, sidecar_path)`、`reader_refresh(reader)`、`reader_close`。
+- **元数据与寻址查询**：`get_container_info`、`get_scan_summary`、`get_group_layout`、`get_signal_descriptor`、`get_json_metadata`（ContainerMeta/Region/ScanGroup/ScanDef/SnapshotDef）、`query_frame_meta_zones`（Zone Map 剪枝）、`query_cell_index`（$O(\log N)$ 查回 `0~N` 帧）、`query_read_buffer_sizes`。
+- **通用切片 `push` 与 GPU 直通**：
+  - `read_frames_push(reader, scan_idx, frame_sel /*连续或离散*/, group_sel, k_range, s_range, dst_buffers, staging_budget, flags)`；
+  - `read_raw_subchunks_push(reader, scan_idx, group_idx, frame_sel, k_range, raw_dst_ptr, raw_dst_cap, UssSubChunkDesc* desc_out, desc_cap, ...)`（`UssSubChunkDesc` 严格 `std430` 32B，16B 载荷对齐，直接通吃 Vulkan Staging/ReBAR Buffer 与 CUDA Pinned Memory）；
+  - `query_subchunk_extents(...)`（返回 4 KiB 对齐物理偏移，供未来 GDS/DirectStorage）；
+  - `read_snapshot_tile_push(...)` 与 `read_extension_blob_push(...)`。
+- **核验与运维**：`verify_file(path, verify_flags, out_report)`、`compact_file(src_path, dst_path, selected_overlays)`、`repair_seal_crashed_file(path, ...)`。
 
-### 4.2 `push` 暂存预算（`staging_budget`）与锁外并发读
-- **显式暂存上限（解开两阶段读不可能三角）**：Reader 配置有界压缩块暂存预算 **`staging_budget`**（默认 64–128 MiB）：
-  - 当本次 `push` 请求涉及物理块的磁盘存储总字节 `<= staging_budget` 时：Phase 1 并发读入压缩块至有界暂存区并完成全部 `stored_xxh3` 校验 → Phase 2 解码写入调用者目标缓冲（**单遍读盘 + 有界内存 + 失败目标逐字节不变**）；
-  - 当超出 `staging_budget`（例如单次直读 >2 GiB 槽位）时：默认返回 `ERR_EXCEEDS_STAGING_BUDGET` 引导按块边界分批填充；或由调用方显式传 `USS_READ_FLAG_TWO_PASS`（有界双遍读，仍保目标不变）或 `USS_READ_FLAG_STREAMING_NO_ROLLBACK`（单遍直写，失败报错但不保已写块未改）。
-- **只读数据 I/O 移出 HDF5 全局锁**：仅在进程内全局 HDF5 互斥锁下执行微秒级块偏移元数据查表（`H5Dget_chunk_info_by_coord` 与 `wave_sums`/`meta_sums` 页读），随即释锁并经 Reader 自持独立只读 OS 句柄并发 `pread`/`ReadFile`、`stored_xxh3` 校验与解压，保障多 Reader / GPU 双缓冲并发扩展且不阻塞 `.NET` GC Finalizer 线程。
+### 4.2 上层 `uss_views.h`（Batch 2 整体建设，仅消费 `uss_core.h`）
+- **超声五视图标准读取**：`read_ascan`、`read_ascan_from_snapshot_pixel`、`read_sscan`、`read_bscan`、`read_dscan`、`read_cscan_snapshot`。
+- **物理换算与坐标系**：`decode_signal_to_f32`（多核 SIMD 执行位对齐/符号扩展/线性或 dB 标度 + 输出逐点饱和位掩码）、`decode_encoder_positions`、`transform_points_3d`（按 `crs_transforms` 刚体矩阵链换算）。
+- **3D 空间索引与多回波**：`build_spatial_index_3d`（写入 `uss_core` 尾部扩展或旁路）、`query_spatial_candidates_3d`（按 `(x,y,z)` 与半径/包围盒返回 `0~N` 候选）、`select_representative_waveforms`（内置策略 + 可插拔 C 函数回调）。
 
 ---
 
-<a id="platform-bindings"></a>
-## 5. 原生实现栈、跨平台加固与 `.NET` 绑定合同（`ADR-0020` / `ADR-0021` / `D-12`）
+<a id="concurrency-io"></a>
+## 5. OS 写者排他锁与无锁并发 I/O 协议
 
-### 5.1 原生实现、HDF5 加固与单库自包含分发
-- **实现语言与构建**：核心引擎以 **C++20** 实现（RAII 管理句柄与有界缓冲，CMake + Ninja）；交付单库（Linux `libuss.so` / Windows `uss.dll`）静态链接 HDF5 2.x、`libzstd`、`liblz4`、`xxhash` 与轻量 JSON 解析器，隐藏全部内部第三方符号，对外仅导出 `uss_*`。
-- **HDF5 运行时硬加固**：库初始化立即调用 `H5dont_atexit()`（防 Windows `.NET 4.8` 退出 Loader Lock 死锁）、`H5PLset_loading_state(0)` + 静态 `H5Zregister(32015/32004)`（防宿主机 `HDF5_PLUGIN_PATH` 劫持）、`H5Eset_auto2(H5E_DEFAULT, NULL, NULL)`。
-- **跨平台发行基线**：Linux 发布版在锁定低 `glibc` 容器（如 `manylinux_2_28`）内构建并启用 `-static-libstdc++ -static-libgcc -fvisibility=hidden -Wl,--exclude-libs,ALL`；Windows 统一采用 MSVC x64 **`/MT` 静态 CRT** + `.def` 导出表并验证 UTF-8/非 ASCII 路径兼容；**Windows MSVC + `.NET 4.8` 最小烟雾闭环前移至 M2**。
-- **跨进程互斥锁协议（不依赖 `HDF5_USE_FILE_LOCKING`）**：进程内按 OS 文件唯一 ID（Linux `(st_dev, st_ino)`；Windows `GetFileInformationByHandle` `FileIndex`）登记，跨进程在常驻独立 OS 句柄上锁 `.h5` 文件数据区外哨兵字节（`offset = INT64_MAX - 1, len = 1`）：Linux 用 `F_OFD_SETLK`（兼容只读介质），Windows 用 `LockFileEx`（不与 HDF5 数据区重叠，绝不自锁）。
+1. **仅写者间互斥（读写零阻塞）**：
+   - 进程内按 OS 文件唯一身份登记（Linux `(st_dev, st_ino)`；Windows `GetFileInformationByHandle` 的 `(dwVolumeSerialNumber, nFileIndexHigh, nFileIndexLow)`），禁止按路径字符串查重；
+   - 跨进程在写者独立常驻 OS 句柄上对文件数据区外单字节哨兵偏移（`offset = INT64_MAX - 1, len = 1`）加排他锁：Linux 用 `F_OFD_SETLK(F_WRLCK)`，Windows 用 `LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)`；
+   - Reader 打开文件**不加任何阻塞锁**（Linux `O_RDONLY`；Windows `CreateFileW(..., GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, ...)`），写者打开同样带 `FILE_SHARE_READ | FILE_SHARE_WRITE`，因此 Windows/Linux 均原生支持边写边读与尾部追加。
+2. **多核并发读盘与 `staging_budget`**：
+   - Linux 用多线程并发 `pread(fd, ...)`；Windows 读句柄使用 `FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS`（每次并发 `ReadFile` 配独立 `OVERLAPPED` 或每工作线程独立只读句柄），避免同步句柄内核串行化。
+   - `staging_budget`（默认 `64–128 MiB`）内先并发读入并验完全部 `XXH3` 再解码写入目标（单遍读盘 + 失败目标逐字节不变）；超预算默认返回 `USS_ERR_EXCEEDS_STAGING_BUDGET`，或按显式标志走 `USS_READ_FLAG_TWO_PASS` / `USS_READ_FLAG_STREAMING_NO_ROLLBACK`。
 
-<a id="dotnet-binding"></a>
-### 5.2 首版 `.NET` 绑定合同（`net10.0` + `net48`，x64）
-- **单一多目标托管库**：仅通过 P/Invoke 调用极简 C11 ABI（函数面大幅缩减，无 `poll` / `borrow_generation` 复杂状态机）。
-- **资源与异常安全**：原生句柄全部经 `SafeHandle` 封装（同时明确要求调用方使用 `using`/`Dispose`，避免依赖 GC 终结器关闭大文件）；原生写入前先完成全部可失败托管封送，若原生已返回 `COMMITTED` 后托管包装失败仍如实透出已提交状态。
-- **超 2 GiB 非托管缓冲与便利重载**：底层 `push` 暴露非托管指针（`IntPtr`/`void*` + `ulong`）无缝对接 UMS `Batch-of-SoA` 非托管批租约池并突破 `.NET 4.8` 单数组 ~2 GiB 上限；托管侧可基于 `push` 额外提供安全分配 `byte[]`/`T[]` 或固定 `Span<byte>`（`fixed` 钉住）的便利重载，天然杜绝 UAF。
-- **Python 绑定延后**：官方 Python 绑定归 M4；M2/M3 测试期仅用临时 `ctypes` 脚本。
+---
+
+<a id="bindings-cli"></a>
+## 6. 语言绑定与 `uss-cli` 合同
+
+- **C++20 便利层**：header-only（`include/uss/core.hpp`、`include/uss/views.hpp`），RAII 句柄管理 + `std::span` / `std::expected` 零开销封装。
+- **`.NET` 多目标绑定（`net10.0` + `net48` x64，Batch 1 落 `uss_core`，Batch 2 补 `uss_views`）**：
+  - 全句柄 `SafeHandle` 封装（同时文档要求 `using`/`Dispose`）；
+  - 原生写入前先完成全部可失败托管封送，原生返回 `COMMITTED` 后封装异常仍透出已提交状态；
+  - 底层 `push` 暴露 `(IntPtr/void*, ulong)` 突破 `.NET 4.8` 单数组 ~2 GiB 上限并无缝对接 UMS `Batch-of-SoA` 非托管池与 Vulkan/CUDA 映射内存；另提供 `Span<T>`/`T[]` 安全便利重载。
+- **Python 绑定（Batch 3）**：基于 C ABI 封装，直接写入 `numpy.ndarray`（支持零拷贝缓冲协议）返回 A/B/C/D/S 视图。
+- **`uss-cli` 命令行工具（Batch 1 同步交付）**：
+  - `uss-cli inspect <file> [--json]`：打印 Superblock 状态、双区偏移、原始区指纹、Region/ScanGroup/Scan/快照/扩展版本链摘要；
+  - `uss-cli verify <file> [--acq-only]`：有界内存流式全盘核验 `XXH3` 与原始采集区防篡改指纹；
+  - `uss-cli recover <file> [--repair-seal]`：原地只读诊断崩溃未封存文件（零修改），加 `--repair-seal` 时显式补写 `SEALED_WITH_FAILURE` 并截去未提交尾部；
+  - `uss-cli compact <src> <dst> [--keep-overlay <id>...]`：无损导出原始区 + 选定尾部扩展的精简副本（原件不动）。
 
 ---
 
 <a id="versioning"></a>
-## 6. 版本解耦与 `1.0` 兼容门禁（`ADR-0020` / `ADR-0021`）
+## 7. 版本解耦与 `1.0` 冻结门禁
 
-| 版本轴 | 格式 | 兼容规则与演进边界 |
+| 版本轴 | 格式 | 兼容规则与演进门禁 |
 |---|---|---|
-| **文件容器格式版本** | `format_major.format_minor` | 同 `format_major` 下新 `minor` 仅允许向后兼容扩展或声明 `ID-02` `required_features`；遇未知 `format_major` 或未知必要位强制拒绝 |
-| **模式 Schema 版本** | `schema_major.schema_minor`（按模式独立编号） | `0.x` 随 M2/M3 真机联调演进；`1.0` 起冻结必填核与已核对标准物理表字段 |
-| **SDK 库版本** | SemVer `lib_major.lib_minor.lib_patch` | 与格式/Schema 解耦；**`0.x` 允许快速演进不启用重型 ABI 门禁**，**自 `1.0-rc` / `1.0.0` 起冻结 C11 ABI** 并启用 Linux `SONAME` / 符号版本脚本（`USS_1.0`）/ CI `abidiff` 门禁与 Windows `.def` 稳定导出表 |
-
-- **运行时自省**：C ABI 提供 `uss_get_version()` 与 `uss_query_capabilities()`（查询支持的最大格式/Schema 版本、内置 codec 及未来 GPU 支持状态）。
+| **容器格式版本** | `format_major.format_minor` | 同 `format_major` 下新 `minor` 仅允许向后兼容扩展或声明 `required_features`；未知 `format_major` 或未知必要位强制拒绝 |
+| **模式 Schema 版本** | `schema_major.schema_minor` | `0.x` 随 Batch 1–2 实机样本磨合；`1.0` 冻结必填核与已核对标准物理表 |
+| **SDK 库版本** | SemVer `lib_major.lib_minor.lib_patch` | `0.x` 允许快速迭代不启重型 ABI 门禁；自 **`1.0-rc` / `1.0.0`** 起冻结 `uss_core.h` 与 `uss_views.h`，启用 Linux `SONAME`/版本脚本（`USS_1.0`）/ CI `abidiff` 与 Windows 固定 `.def` 导出表 |
