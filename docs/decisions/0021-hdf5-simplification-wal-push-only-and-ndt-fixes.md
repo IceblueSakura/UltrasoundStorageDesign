@@ -1,6 +1,6 @@
 # ADR-0021：HDF5 减痛重构（去 SWMR + 外部 WAL + 锁外并发读）、极简 push-only ABI 与超声领域 P0 修复
 
-- 状态：部分已被 [ADR-0024](0024-native-append-only-container-sharding-and-layered-views.md) 替代（2026-12-02）：HDF5 容器壳、外部 `.wal`、恢复子进程与仅连续读限制已废止；领域模型、NDT 纠偏与极简 `push` 原则已吸收进 `ADR-0024`。原采纳日期：2026-11-28。
+- 状态：部分已被 [ADR-0024](0024-native-append-only-container-sharding-and-layered-views.md) 替代（2026-12-02）：HDF5 容器壳、外部 `.wal`、恢复子进程与仅连续读限制已废止；领域模型、NDT 纠偏与极简 `push` 原则已吸收进 `ADR-0024`。读模式以后续 [ADR-0029](0029-push-delivery-modes.md) 为准。原采纳日期：2026-11-28。
 - 规则落点：[DATA_SPEC.md](../DATA_SPEC.md)、[SDK_CONTRACT.md](../SDK_CONTRACT.md)、[WIRE_FORMAT.md](../WIRE_FORMAT.md)、[SPEC_TEST_PLAN.md](../SPEC_TEST_PLAN.md)、[DESIGN.md](../DESIGN.md)、[DECISION_DIRECTIONS.md](../DECISION_DIRECTIONS.md)。
 - 来源：针对 `ADR-0016～0020` 与 `WIRE_FORMAT.md 1.0-draft` 开展的多视角批判性架构/超声领域/可维护性评审及 8 项收口决策（2026-11-28）。
 

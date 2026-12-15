@@ -1,6 +1,6 @@
 # 验证计划、独立数值样例与 Batch 1–4 验收门禁
 
-状态：已依据 [ADR-0024](decisions/0024-native-append-only-container-sharding-and-layered-views.md) 更新，对应原生单文件架构（Spec `0.4-draft` + [WIRE_FORMAT.md](WIRE_FORMAT.md) `1.0-draft` + [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)）。产品实现尚未开始，以下 `UC` 与 `T` 均处于 `NOT_RUN` 状态；早期 `experiments/m1/` 为 HDF5 对比历史归档，不作为新引擎验收证据。
+状态：已依据 [ADR-0024](decisions/0024-native-append-only-container-sharding-and-layered-views.md) 更新，对应原生单文件架构（Spec `0.4-draft` + [WIRE_FORMAT.md](WIRE_FORMAT.md) `1.0-draft` + [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)）。产品实现尚未开始，以下 UC 用例均处于 `NOT_RUN` 状态；早期 `experiments/m1/` 为 HDF5 对比历史归档，不作为新引擎验收证据。
 
 ---
 
@@ -17,7 +17,7 @@
 
 ## 2. 小型独立期望夹具（逐项可手算核对）
 
-基础正例覆盖 `valid=1`、`valid=0`、有效全 0、全无效空 Sub-Chunk 哨兵、重复位置、`pos_valid=0`、`ENCODER_I64` 单轴无效、`f32` 按位保真（`-0.0` 与自定义 `NaN` payload）、`msb`/`lsb` 符号扩展与 `log_db` 换算；损坏样例在隔离临时目录生成。
+基础正例覆盖 `valid=1`、`valid=0`、真实全零波、全缺失 Sub-Chunk 哨兵、重复位置、`pos_valid=0`、`ENCODER_I64` 单轴无效、`f32` 按位保真（`-0.0` 与自定义 `NaN` payload）、`msb`/`lsb` 符号扩展与 `log_db` 换算；损坏样例在隔离临时目录生成。
 
 ### 2.1 异构单晶样例 H
 
@@ -31,7 +31,7 @@
 
 ### 2.2 常规相控阵样例 P
 
-2 帧、3 声束、`u16`、8 样本：`W[n, b, s] = 1000*n + 100*b + s`（`K_0 = 3`, `shuffle_lz4`）。每帧共享 `ENCODER_I64`（含 `pos_valid` + `pos_axis_valid_mask`）+ `CellCoord` + `nullable` 理论坐标、`interface_tof_ns` 与 `pass_index` 列（打包入 `FrameMeta` Zone）。另有大束数变体 `P_64`（`K_0 = 64, K_tile = 16, N = 256`）专用于验证束主序 `[K_tile, F_sub, S]` 的 B/D 扫读放大下降与 S 扫并发读。
+2 帧、3 声束、`u16`、8 样本：`W[n, b, s] = 1000*n + 100*b + s`（`K_0 = 3`, `shuffle_lz4`）。每帧共享 `ENCODER_I64`（含 `pos_valid` + `pos_axis_valid_mask`）+ `CellCoord` + `nullable` 理论坐标、`interface_tof_ns` 与 `pass_index` 列（打包入 `FrameMeta` Zone）。另有大束数变体 `P_64`（`K_0 = 64, K_tile = 16, N = 256`）用于比较不同布局下的逻辑读取结果、B/D 扫读盘字节和 S 扫并发读，不预设性能收益。
 
 ### 2.3 多 Scan 容器样例 W
 
@@ -48,22 +48,60 @@
 
 | 用例 | 批次 | 场景与核心断言 | 规则追踪 |
 |---|---|---|---|
-| UC-01～05 | Batch 1 | `H` 异构三流组（含 `f32` 按位、有效全 0、`valid=0` 零填充、全空 Sub-Chunk 哨兵省略、`uint32` 位图尾部位清零）写读逐位一致；类别/长度/dtype 错整批拒 | U-01/02/04/08 |
+| UC-01～05 | Batch 1 | `H` 异构三流组及独立边界变体（含 `f32` 按位、真实全零波、`valid=0` 零填充、全空 Sub-Chunk 哨兵省略、`uint32` 位图尾部位清零）写读逐位一致；类别/长度/dtype 错整批拒 | U-01/02/04/08 |
 | UC-06～08 | Batch 1 | `P` / `P_64` PA 唯一帧位置 `P_n`、DMA 双阵、`0-based` 阵元、`wedge_delay_one_way_ns`、束主序两级 Shard 写读与任意 `(frame_sel, k_range, s_range)` 裁切一致 | U-03/05/09 |
 | UC-09～13 | **Batch 4** | `F` 全矩阵、子矩阵、配对与映射反例（FMC 模式） | U-06/07、FMC-01/02 |
-| UC-14 | Batch 1 | 连续与离散帧清单（保序保重复、按 Sub-Chunk 去重并发 `pread`）、`staging_budget` 损坏目标不变、超预算默认拒与两遍/流式标志、`.NET` >2 GiB 非托管缓冲 | U-09/11、READ-01–03 |
-| UC-15 | Batch 1 | GPU 压缩直通：`read_raw_subchunks_push()` 验证 4 KiB Shard 对齐、16B Sub-Chunk 对齐、`uint32` 位图、`std430` 32B 描述表与 raw LZ4 / RFC 8878 Zstd 载荷独立可解 | U-11、CMP-01 |
+| UC-14 | Batch 1 | 连续与离散帧清单（保序保重复、按 Sub-Chunk 去重并发 `pread`）、后一块哈希正确但解码失败时默认模式所有目标仍不变；超预算默认拒；仅显式无回滚模式允许部分填充且必须报错，无公开“两遍读”旁路；分批时每次调用分别判断成功、`.NET` >2 GiB 非托管缓冲 | U-09/11、READ-01–03 |
+| UC-15 | Batch 1 | GPU 压缩直通：`read_raw_subchunks_push()` 验证 4 KiB Shard 对齐、16B Sub-Chunk 对齐、`uint32` 位图、`std430` 32B 描述表与 raw LZ4 / RFC 8878 Zstd 载荷独立可解；仅凭公开输出配回离散帧、样本与有效位，区分真实全零波与缺失零填充 | U-11、CMP-01 |
 | UC-16 | Batch 1 | 重复位置不同帧不合并；`position.mode == NONE` 且无附加列时 `row_size == 0` 合法省略 `FrameMeta` Zone；`ENCODER_I64` 单轴有效掩码；`Zone Map` Min/Max 剪枝不漏召回 | U-10、POS-01/02 |
 | UC-17～19 | Batch 1 | `W` 多 Scan、轻量 M:N `Region`、`ScanGroup`、多目标/跨文件复检引线、`cancel_empty_scan()` 拒被引用、拒 0 帧完成与 0-Scan 封存、合法空 `Region` | U-13/14、SCAN-01/02 |
-| UC-20 | Batch 1 | 分块校验 `CellIndex` $O(\log N)$ 点查（0~N 帧），破坏单个 `CELL_INDEX_BLOCK` 立即报损坏不返回错误帧号 | U-10、POS-02 |
-| UC-21 | Batch 1 | **双区单文件与同构旁路**：原始区伴生快照多次追加；封存后向尾部纯追加多版离线快照（含 `NOT_DETECTED` 波形追溯），验证原始区 `[8 KiB..AcqEnd)` 字节哈希与 `acquisition_seal_xxh3` 永不变；`ARCHIVE_LOCKED` 禁再追加；`uss-cli compact` 导出精简副本；同构旁路显式挂载验 UUID（错配拒绝） | U-12/14、SNAP-01、LIF-01 |
-| UC-22 | Batch 1 | **同/跨进程 `LIVE_READ` 边写边读**：Writer 持续写入并 `flush()`，同进程与独立读进程以 `LIVE_READ` 打开并循环 `refresh()`，验证快照隔离且读回数据逐位一致；普通 `open` 拒绝打开未封存文件 | U-16、CORE-01 |
-| UC-23 | Batch 1 | **双槽 `Superblock` 随机 `SIGKILL` 与写失败态**：写入/Flush/完成/追加扩展期间随机 `SIGKILL`，以 `RECOVER_READONLY` 原地零拷贝直读已提交前缀（原件哈希零变化）；`WriteFailed` 禁重试，`seal_with_failure` 毫秒级封存单文件可交普通 Reader，未完成 Scan 查 `CellIndex` 报 `USS_ERR_INDEX_NOT_BUILT` | U-15、WRT-01–03、LIF-01/02 |
-| UC-24 | Batch 1 | **`uss-cli` 与跨平台**：`inspect`/`verify`/`recover`/`compact` 全命令验证；Windows MSVC `/MT` + `.NET 4.8` & `net10.0` 中文路径、排他写锁与无死锁退出；Linux 导出符号隐藏检查 | API-01、SDK_CONTRACT |
-| UC-25 | **Batch 2** | **`uss_views` 五视图与物理换算**：`ReadAScan`（含快照像素追 A 波与 `NOT_DETECTED`）、`ReadSScan`、`ReadBScan`、`ReadDScan`（验证拼接图联动限于来源 Scan）、`ReadCScanSnapshot`；SIMD `SignalDecoder`（`msb`/`lsb`/符号扩展/`linear`/`log_db`/饱和）与 `crs_transforms` 核对 | U-04/05/07、ACCESS-01 |
-| UC-26 | **Batch 2** | **3D 空间索引与多回波选择**：`uss_views` 构建 3D 索引并追加至文件尾部（或旁路），验证原始区指纹不变、按 `(x,y,z)` 返回 `0~N` 候选及内置/自定义代表策略正确 | U-12、ACCESS-01、D-17 |
+| UC-20 | Batch 1 | 同一格 32,769 帧横跨至少三个 `CellIndex` 块，点查返回全部帧，破坏单个 `CELL_INDEX_BLOCK` 立即报损坏不返回错误帧号 | U-10、POS-02 |
+| UC-21 | Batch 1 | **双区单文件与同构旁路**：原始区伴生快照多次追加；封存后向尾部纯追加多版离线快照（含 `NOT_DETECTED` 波形追溯），验证原始区 `[8 KiB..AcqEnd)` 字节哈希与 `acquisition_seal_xxh3` 永不变；`ARCHIVE_LOCKED` 禁再追加；`uss-cli compact` 导出精简副本；同构旁路显式挂载验来源 UUID（错配拒绝）；尾部及旁路均含同源版本，明确交付旧版后再追加新版，接收端仍读出指定版本的数值与来源 | U-12/14、SNAP-01、LIF-01 |
+| UC-22 | Batch 1 | **同/跨进程 `LIVE_READ` 边写边读**：Writer 持续写入并 `flush()`，同进程与独立读进程以 `LIVE_READ` 打开并循环 `refresh()`，未刷新 Reader 仍见旧水位，刷新后才见新提交，读回逐位一致；普通 `open` 拒绝打开未封存文件 | U-16、CORE-01 |
+| UC-23 | Batch 1 | 采集/Flush/完成期间杀写者，以 `RECOVER_READONLY` 核对已提交前缀且原件哈希不变；封存后追加扩展期间崩溃，普通 Reader 仍见完整旧版或已发布的新版。发布前失败与发布槽后同步报错分开注入；结果不明不得报告 `NOT_COMMITTED`。失败封存满足 LIF-01 方可交普通 Reader，元数据或索引不可达、Manifest 无法追加时不报告封存成功；另以索引完好但旧波形载荷损坏为例，失败封存不代替深验，读取该块及 `verify` 均须报错。活动 Scan 仍未完成，缺索引报 `USS_ERR_INDEX_NOT_BUILT` | U-15、WRT-01–03、LIF-01/02 |
+| UC-24 | Batch 1 | **`uss-cli` 与跨平台**：`inspect`/`verify`/`recover`/`compact` 全命令验证；写者在场时拒 `--repair-seal`；外部纯 C11 客户端可创建并重开含区域/复检关系的文件，枚举定义、读取子集后保有解释与来源，拒未知必要能力；Windows MSVC `/MT` + `.NET 4.8` & `net10.0` 中文路径、排他写锁与无死锁退出；Linux 导出符号隐藏检查 | API-01、SDK_CONTRACT |
+| UC-25 | **Batch 2** | **`uss_views` 五视图与物理换算**：`ReadAScan`（含快照像素追 A 波与 `NOT_DETECTED`）、`ReadSScan`、`ReadBScan`、`ReadDScan`（验证拼接图联动限于来源 Scan）、`ReadCScanSnapshot`；SIMD `SignalDecoder`（`msb`/`lsb`/符号扩展/`linear`/`log_db`/触限及可判断范围）与 `crs_transforms` 核对 | U-04/05/07、ACCESS-01 |
+| UC-26 | **Batch 2** | **3D 空间索引与多回波选择**：`uss_views` 构建 3D 索引并追加至文件尾部（或旁路），验证原始区指纹不变、按 `(x,y,z)` 返回 `0~N` 命中；默认按质量筛同类候选、无候选不兜底、同条件可重复，不改变历史快照来源 | U-08/12、QUAL-01、ACCESS-01、D-17 |
 | UC-27 | **Batch 3** | **Python 生态、超 100 GB 与 Fuzz 安全**：Python `numpy` 零拷贝视图；>100 GB 超 RAM 流式读写与 `O(1)` 打开；`libFuzzer` + ASan/UBSan 畸形/截断/整数溢出文件零崩溃 | U-09/11/15、CAP-01 |
 | UC-28 | **Batch 4** | **多保留模式与 Vulkan 优先 / CUDA 其次 GPU 解压**：`FeatureOnly`/`wave_and_feature` 闭环；跨厂商 Vulkan Compute（`LZ4`/可选 `GDeflate` + `unshuffle`）与 CUDA `nvCOMP`/GDS 与 CPU 解码逐位一致及端到端吞吐对比 | U-06、RET-01、CMP-02 |
+
+<a id="waveform-cases"></a>
+### 全波准入、查回与代表选择（已有 UC 的独立期望，未运行）
+
+以下使用手工构造输入，不依赖本地 `testdata/`。公共读写断言归 Batch 1；涉及 Views 的选择、坐标或标度断言归 Batch 2。案例假设其他必需定义及引用正确。
+
+| 用例及输入 | 必须观察到的区别 |
+|---|---|
+| UC-01/24：单晶 `i16` 有符号 RF、`raw_counts`、起点为触发后 100 ns、保存点步长 10 ns；无伏特标定、声速、位置 | 可建 Scan，按索引查回原码；`s=3` 对应 130 ns，裁切从 3 开始不改零点。不得报告伏特、深度或工件位置。分别去掉信号表示、保存点步长或时间参考，建 Scan 均须在发布前拒绝；只给 ADC 100 MHz、20 μs 窗、1000 点不能代填步长 |
+| UC-06/25：P 已确认界面跟踪，`interface_tof_ns` 为空，取 `s=3`；另一流覆盖起点为 600 ns | 界面后分别为 `500+3×20=560 ns`、`600+3×20=660 ns`；均不能据此给出触发时间。反例：无法证明跟踪成功且无其他确定时间轴时，不得当作合规的界面轴写入 |
+| UC-06/25：P 原码 `0xF800` 与 `0x0800`；另构造 `min_max` 四值，起点 100 ns、每窗 20 ns | 两个 16 位字回读不同，12 位码均为 2048，线性换算均为 0；不能把高位差当幅度差。四值窗起点依次为 100、100、120、120 ns，裁切从奇数下标开始仍是原窗的 max |
+| UC-25：12 位无符号码 `[0,4094,4095]`，设备未报告过载，仅有上限 4095 | 上触限 `[否,否,是]`，下侧不可判断；去掉上限后两侧不可判断，码值仍可解。若只给下限 0，首点命中下限。三次都不能生成设备过载报告；缺失槽的零填充不得触限 |
+| UC-01/14：声明 `S=1000` 且有波，末行仅 800 点；另给显式缺失、完整全零和完整但 `UNUSABLE` 三种输入 | 短缓冲整批拒绝，之前行也不接收；不代改位图。对完整缓冲中真实的连续零值不得推断缺段。后三者的留存位为 `0,1,1`，只有第一种可构成全空哨兵。设备异常不使存储校验失败 |
+| UC-06/14：对已知信号的 P，帧 0 缺中间束 `q=1`，帧 1 三束齐全；按 `[1,0,1]` 读取 | 低位在先的三个留存字依次为 `0x7,0x5,0x7`。中间行 `q=1` 零填充，`q=2,s=3` 仍为 `203`；首末行同一位置均为 `1203`。若把缺失改为真实全零波，中间行留存字变为 `0x7` |
+| UC-06/14/15/23：一帧三束，一份共享状态字及两条束级报告；同帧分别为 `WARNING`、`UNUSABLE`、`NOT_REPORTED`，按离散清单重复读该帧 | CPU 与 raw 的逻辑关联一致，能追溯原字及适用范围。未报告不改写成正常。仅破坏已声明的质量数据：请求该数据的默认读所有目标不变、全验报错、共同验通前缀止于首个受影响帧之前，不能当成未报告 |
+| UC-21/25/26：同位置同类观测，历史像素指向明确不可用的完整波，另有一条仅告警波 | 默认代表为告警波并提示；移除告警波后无代表。按历史像素仍读原波及不可用状态。另分别只留未报告和明确正常波，均可选且状态不同 |
+| UC-06/15/21/24：同一 `P_64` 逻辑输入分别以 `none / K_tile=64`、`shuffle_lz4 / 16`、`shuffle_zstd / 32` 写三份；固定像素来源 `(n=9,g=0,q=17)`，该波第 3 号样本设为 `0xF800` | 三份都应读出 `0xF800`，原样本起点、逻辑流、留存位、质量、位置和来源一致。`K_tile=16` 时块内 `q′=1` 不能取代来源的 `q=17`。不比较文件 UUID、物理偏移或封存摘要是否相同 |
+| UC-23/24：一份文件含两个 Scan，读端支持 H 的 Pattern，但不支持另一个的标识或版本；后者使用与 P 相同的公共布局 | 两者均可枚举；H 正常，后者公共波形、关联状态和原定义可取，专属请求报不支持，校验报告标明专属部分未验。损坏后者的公共位图仍报损坏。换成已支持 Pattern 的非法阵元引用不能降级为未知。置未知容器必要位则拒开整文件 |
+
+**双向交付场景（R-20）**：UC-24 用仅依赖公开头文件的简化写端生成内置 Pattern 文件，由独立读端按位置查询并遍历；反向用同一读端核对主系统样例。UC-25 用已声明网格、同单位的两条有符号波 `[-2,3]`、`[0,0]` 和一缺槽，由示例调用方算峰峰值得 `5,0,缺失`，再按关联取回原波。该算法不进入 SDK；真实 UMS 导入和官方工具交付是产品场景，不能用夹具通过冒充已集成。
+
+### UC-22/23/27 的目录路径对照（设计期纸面样例，尚未运行）
+
+| 构造与操作 | 可区分正确与错误设计的期望 |
+|---|---|
+| **初始、分叶与树尾**：单晶、一个波形流组、无帧元列；不声明 Region、ScanGroup 或快照。建一个 Scan，先提交 23 个单帧 Shard，最后再提交一个含帧 23、24 的 Shard | 初始空根仍可找到 ContainerMeta。23 个 Shard 加 1 个 Scan 状态装满 24 项叶页；下一次提交有 25 键，须分叶并发布分支根。旧根 `N=23`，读帧 23 越界；新根 `N=25`，查帧 24 的 `lower_bound` 已在树尾，取前驱（起点 23）仍须命中。两根引用同一份不可变 Scan 定义 |
+| **跨过提交再封存**：Reader 固定在上述旧根；Writer 继续 Flush 超过 64 次，追加伴生快照、封存，再追加尾部版本 | 未 refresh 的 Reader 仍读旧样本；刷新直接进入最终 Manifest，不读任何中间提交根。伴生快照从目录找到，尾部版本从 Overlay 链找到；尾部更新不改变 Manifest 指纹。用有无顶层页的两种输入分别计数：打开/刷新请求的格式字节不超过 [Wire §8.1](WIRE_FORMAT.md#acquisition-directory) 的预算，首次找帧/枚举的 I/O 单列 |
+| **分层破坏**（独立副本）：① 撕裂最新槽；② 仅改最新有效槽指向的根或顶层页；③ 改未在打开时访问的叶页；④ 只改一个压缩子块 | ① 按另一有效槽裁决；② 打开/刷新报错，不静默回落；刷新失败仍可用原句柄。③ 打开可成功，走到坏页或结构核验时报错；不能据此失败封存。④ 目录结构可达不等于深验通过，命中读取与全验报错，不得返回无效波。另分别改变 Shard 头、位图、尾表并重算其局部校验字（若有），与不变父摘要仍须不符 |
+
+### 交付边界的独立期望（纸面推演，非实测）
+
+| 用例及输入 | 必须观察到的区别 |
+|---|---|
+| UC-22/23：Scan 声明 100 帧，两组连续验通 80/96 帧，未启用帧元；另一个 Scan 可独立访问 | 报 `declared_n=100, verified_prefix_n=80`；`[80,100)` 未证实，不填零、不判全丢，另一 Scan 仍可验证。若声明键所在页也坏，声明数报未知。只读前后原件字节相同 |
+| UC-23：相邻两槽 9/10 的末尾为 100/120 KiB，物理 EOF 为 128 KiB；Reader 已固定序号 10 | 高提交结构完好、未锁档且持有写锁时，可回收且只能回收 `[120,128)`；任一已提交 Reader 的可读字节不变。换成槽 10 自身坏、只剩槽 9：可只读诊断，禁止截至 100 KiB 或重用序号 10。修复前结构不可达也不得先截尾 |
+| UC-14/15：请求帧 `[9,1,9]`，位于不同 Shard 的两个非空子块按物理顺序（先帧 1 所在块）长 17/9 字节 | raw 查询需 48B（含 16B 补齐），段基址 `0/32`、两个描述符各自偏移 0、`stored_len=17/9`。位图按 9、1、9 三行返回，帧 9 不重复存压缩块；与 CPU 解码比较值和有效性。替换一块为哨兵时只有长度为零的项无载荷。预算能容压缩字节但容不下原子交付工作集时，默认拒绝且所有目标不变；显式流式若在后一块失败须报错 |
+| UC-06/16/20/25：P 的两帧 FrameMeta；两个 24B Cell 行 | P 逻辑形状 `[2,3,8]`，非束主序 `[3,2,8]`；帧元每行 `32+12+2+4+6尾零=56B`，两帧 `raw_len=112`。两条 Cell 做 shuffle 后 `out[1]=raw[24]`；不能以波形 `elem_size` 反洗牌。仅单调时钟列时不用 UTC 剪枝；有效 x=`16777217` 的 f32 上界不得低于 `16777218` |
+| UC-21：257×257 单层 `f32`、共享来源、256×256 瓦片；主尾 v1/v2/v3，另有同源旁路 | 右下角实际一像素：值、状态、来源瓦片 `raw_len=4/1/24`。`NOT_DETECTED` 可追波，不能按数值 0 判无来源。ROI 不读无关值瓦；目录坏必报错，非命中瓦损坏由全验检出。仅保留 v1/v3 精简后，两项保原 ID/版本、v2 在副本中未找到；原始区逐字节同一、两个有效目的槽均已锁档，旧旁路可挂、不能在副本原地追加。相同来源 UUID 不自动选版；冲突挂载拒绝 |
 
 ---
 
@@ -71,7 +109,7 @@
 
 | 批次 | 硬性通过门禁 |
 |---|---|
-| **Batch 1（`uss_core` + `uss-cli` + `.NET` 核心）** | `UC-01～08`、`UC-14～24` 在 Linux x64 与 Windows x64（MSVC `/MT` + `.NET 4.8` & `net10.0`）全部 `PASS`；单库导出符号洁净（无第三方符号泄漏、无 HDF5/Vulkan/CUDA 动态依赖）；随机 `SIGKILL`（>=100 次）原地恢复零违背 `WRT-03` 且原件哈希不变；同/跨进程 `LIVE_READ` 边写边读零错误 |
-| **Batch 2（`uss_views` 上层领域层）** | `UC-25`、`UC-26` 全部 `PASS`；CMake 编译期确认 `uss_views` 零引用 `src/core/` 私有头；`P_64` 实测 `K_tile=16` 较 `K_tile=64` B/D 扫读盘字节显著降低；3D 索引追加前后原始区 `acquisition_seal_xxh3` 不变 |
-| **Batch 3（Python + 规模/Fuzz + `1.0-rc`）** | `UC-27` 全部 `PASS`；`libFuzzer` 连续运行无崩溃/内存越界；>100 GB 单文件超 RAM `O(1)` 打开达标；完成首批实机 `D-02`/`D-09`/`D-03`/`D-04` 核对并冻结 `1.0-rc` C11 ABI（启用 `SONAME` + `abidiff`） |
-| **Batch 4（全模式 + GPU 伴随层）** | `UC-09～13`、`UC-28` 全部 `PASS`；Vulkan Compute（优先，跨厂商验证）与 CUDA `nvCOMP`（其次）全链路解码与 CPU 逐位一致 |
+| **Batch 1（`uss_core` + `uss-cli` + `.NET` 核心）** | `UC-01～08`、`UC-14～24` 在 Linux x64 与 Windows x64（MSVC `/MT` + `.NET 4.8` & `net10.0`）全部 `PASS`；单库导出符号洁净（无第三方符号泄漏、无 HDF5/Vulkan/CUDA 动态依赖）；随机强制终止写进程（Linux `SIGKILL` / Windows 强制结束，>=100 次）原地恢复零违背 `WRT-03` 且原件哈希不变；同/跨进程 `LIVE_READ` 边写边读零错误 |
+| **Batch 2（`uss_views` 上层领域层）** | `UC-25`、`UC-26` 全部 `PASS`；CMake 编译期确认 `uss_views` 零引用 `src/core/` 私有头；记录 `P_64` 在 `K_tile=16/64` 下的 B/D 读盘字节供 D-03 校准（不设未经核对的性能阈值）；3D 索引追加前后原始区 `acquisition_seal_xxh3` 不变 |
+| **Batch 3（Python + 规模/Fuzz + `1.0-rc`）** | `UC-27` 全部 `PASS`；`libFuzzer` 连续运行无崩溃/内存越界；在索引数量递增的文件上分开核对打开读取字节与峰值内存、首次按需查询成本（不能由单一大文件推断常数开销）；完成首批实机 `D-02`/`D-09`/`D-03`/`D-04` 核对并冻结 `1.0-rc` C11 ABI（启用 `SONAME` + `abidiff`） |
+| **Batch 4（全模式 + GPU 伴随层）** | CPU 全模式须通过 `UC-09～13` 与 `UC-28` 的保留模式断言。可选 GPU 后端/编码各自通过 `UC-28` 全链路逐位一致后方可声明支持；未验证的组合不阻断 CPU 模式，也不得标为通过 |

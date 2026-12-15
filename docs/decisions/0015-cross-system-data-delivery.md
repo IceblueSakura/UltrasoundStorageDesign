@@ -1,6 +1,6 @@
 # ADR-0015：开源 SDK 承担跨系统的扫描数据交付
 
-- 状态：已采纳业务边界（2026-11-19）；跨文件组织另行决策，具体合同与实现继续待定。
+- 状态：跨系统文件交付边界有效（原采纳于 2026-11-19）。[ADR-0024](0024-native-append-only-container-sharding-and-layered-views.md) 放宽写期读取限制；[ADR-0030](0030-public-sdk-and-reference-viewer.md) 将主系统导入外部扫描列为正式目标，替代下文的低优先级判断。SDK 仍不负责运行期分发。
 - 规则落点：[BUS-01](../DATA_SPEC.md#bus-01)、[REL-01](../DATA_SPEC.md#rel-01)、[SCAN-01](../DATA_SPEC.md#scan-01)、D-11、D-19；需求 [R-20](../DESIGN.md#r-20)。
 - 来源：UMS 模块划分讨论中的用户确认（2026-11-19）。
 

@@ -1,7 +1,7 @@
 # ADR-0016：两层 SDK 架构、分扫描类型独立 Schema 与 Write-Once 不可变封存
 
-- 状态：已采纳模型与边界决定（2026-11-27）；首版范围、业务模型细化、物理引擎与工程合同已由 [ADR-0017](0017-core-v1-scope-and-domain-model.md)～[ADR-0020](0020-implementation-stack-bindings-and-versioning.md) 定型，具体 wire 编码与 C11 签名在 M2 落地。
-- 规则落点：[DOC-01](../DATA_SPEC.md#doc-01)、[CORE-01](../DATA_SPEC.md#core-01)、[BUS-01](../DATA_SPEC.md#bus-01)、[RET-01](../DATA_SPEC.md#ret-01)、[REL-01](../DATA_SPEC.md#rel-01)、[SNAP-01](../DATA_SPEC.md#snap-01)、[ACCESS-01](../DATA_SPEC.md#access-01)、[MEAS-01](../DATA_SPEC.md#meas-01)、[SCAN-01/02](../DATA_SPEC.md#scan-01)、[ID-01](../DATA_SPEC.md#id-01)、[LIF-01](../DATA_SPEC.md#lif-01)、D-01/D-07/D-11/D-15（关闭）/D-16/D-17/D-18；需求 [R-01](../DESIGN.md#r-01)、[R-12](../DESIGN.md#r-12)、[R-17](../DESIGN.md#r-17)、[R-18](../DESIGN.md#r-18)、[R-19](../DESIGN.md#r-19)。
+- 状态：部分有效（原采纳于 2026-11-27）。[ADR-0024](0024-native-append-only-container-sharding-and-layered-views.md) 保留原始区禁续扫，允许封存后尾部追加，选峰移出 SDK。[ADR-0031](0031-patterns-and-common-primitives.md) 将分模式 Schema 发展为独立 Pattern，区分公共访问和专属解释。
+- 规则落点：[DOC-01](../DATA_SPEC.md#doc-01)、[CORE-01](../DATA_SPEC.md#core-01)、[BUS-01](../DATA_SPEC.md#bus-01)、[RET-01](../DATA_SPEC.md#ret-01)、[REL-01](../DATA_SPEC.md#rel-01)、[SNAP-01](../DATA_SPEC.md#snap-01)、[ACCESS-01](../DATA_SPEC.md#access-01)、旧 MEAS-01（现已移出，见 [BUS-01](../DATA_SPEC.md#bus-01)）、[SCAN-01/02](../DATA_SPEC.md#scan-01)、[ID-01](../DATA_SPEC.md#id-01)、[LIF-01](../DATA_SPEC.md#lif-01)、D-01/D-07/D-11/D-15（关闭）/D-16/D-17/D-18；需求 [R-01](../DESIGN.md#r-01)、[R-12](../DESIGN.md#r-12)、[R-17](../DESIGN.md#r-17)、[R-18](../DESIGN.md#r-18)、[R-19](../DESIGN.md#r-19)。
 - 来源：用户对 SDK 产品边界与模型待决策问题 Q1–Q7 的统一裁决（2026-11-27）。
 
 ## 背景

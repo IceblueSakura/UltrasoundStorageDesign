@@ -1,6 +1,6 @@
 # ADR-0009：评审补充的三项契约
 
-- 状态：已采纳（2026-10-25，用户确认）
+- 状态：部分有效（原采纳于 2026-10-25）。保留单组矩阵、写者互斥及失败 Scan 保持未完成；写期禁读由 [ADR-0024](0024-native-append-only-container-sharding-and-layered-views.md) 的显式 LIVE_READ 替代。
 - 规则落点：[FMC-01](../DATA_SPEC.md#fmc-01)、[CORE-01](../DATA_SPEC.md#core-01)、[LIF-01](../DATA_SPEC.md#lif-01)；D-14
 - 细化：[ADR-0001](0001-stream-groups.md)、[ADR-0004](0004-concurrency-and-borrow-scope.md)、[ADR-0002](0002-durability-and-failure.md)
 

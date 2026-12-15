@@ -1,6 +1,6 @@
 # ADR-0019：列式位置编码、位图与编码链 Profile 及 Core 读写合同
 
-- 状态：部分被 [ADR-0021](0021-hdf5-simplification-wal-push-only-and-ndt-fixes.md) 修订（2026-11-28）：帧元合并大块解耦并新增 `CellCoord` 排序索引、仅保留 `stored_xxh3`、砍去 C ABI `poll` 与纯选择层、离散帧清单延至 v0.2、明示 `push` `staging_budget`。
+- 状态：编码原则部分有效（原采纳于 2026-11-27）。[ADR-0024](0024-native-append-only-container-sharding-and-layered-views.md) 采用两级分块、对齐字位图、独立帧元及 GPU 直通；离散帧清单纳入 Core。
 - 规则落点：[WAV-01](../DATA_SPEC.md#wav-01)、[WAV-02](../DATA_SPEC.md#wav-02)、[STA-01](../DATA_SPEC.md#sta-01)、[POS-01/02](../DATA_SPEC.md#pos-01)、[READ-02/03](../DATA_SPEC.md#read-02)、[CMP-01](../DATA_SPEC.md#cmp-01)、[SDK_CONTRACT.md](../SDK_CONTRACT.md)。
 - 来源：用户在 `ADR-0017`/`ADR-0018` 之后对 P1 数据编码与 Core 读写合同的统一拍板（2026-11-27）。
 

@@ -24,7 +24,7 @@
    - **明确产品边界**：纳入 A/B/C/D/S 扫上层视图、物理标度/坐标系换算、多模式 Schema（单晶/PA/FMC/仅特征与混合留波）、采集期同/跨进程边写边读、3D 空间索引与多回波代表选择、GPU 批量直通原语与轻量 `uss-cli`；**将窗口选峰与离线 C 扫重算算法（原 `MEAS-01`）移出 SDK 范围**，交由上层业务或 GPU 计算层实现。
 2. **双区单文件模型 + LMDB 双槽 4 KiB `Superblock`**：
    - 文件头 `[0 .. 8 KiB)` 为两个 4 KiB 对齐交替槽 `Superblock[0/1]`（`commit_seq + XXH3-64`），先顺序追加数据与增量索引再原子切换槽位，**彻底消灭外部 `.wal` 文件**。
-   - `[8 KiB .. acquisition_end_offset)` 为**原始采集不可变区**：封存（`seal_acquisition`）后永久只读且携带独立防篡改指纹 `acquisition_seal_xxh3`，不支持续扫修改原始 Scan 集合。
+   - `[8 KiB .. acquisition_end_offset)` 为**原始采集不可变区**：封存（`seal_acquisition`）后永久只读且携带独立完整性指纹 `acquisition_seal_xxh3`，不支持续扫修改原始 Scan 集合。
    - `[acquisition_end_offset .. EOF)` 为**可选尾部扩展追加区（Append-Only Overlay）**：仅允许纯追加 3D 空间索引、离线 C 扫快照版本链等非原始派生对象（支持 `uss-cli compact` 另存精简与可选 `ARCHIVE_LOCKED` 最终封锁）；同时支持**同构独立旁路容器（`OverlaySidecar`）**兜底只读归档介质与跨系统轻量增量交付（显式挂载并核对 `source_file_uuid`）。
 3. **两级分块（Zarr v3 启发）+ 束主序 + `FrameMeta` Zone Map**：
    - **外层 Shard**：物理偏移 **4 KiB 对齐**，典型未压缩 2–8 MiB（`flush()` 时直接将零头封成变长小 Shard 顺序追加，永不覆写旧块）。
@@ -32,7 +32,7 @@
    - **`FrameMeta` 独立大块 + Zone Map**：帧级定长元数据与波形物理分离，确定性字段对齐打包（0 字段省略，`interface_tof_ns` 并入 `aux_columns`），每 Zone 索引附 `Min/Max` 统计（帧号、时间、空间包围盒 `xyz`、`CellCoord`）实现无索引时的粗粒度剪枝；`CellCoord` 排序索引 `CellIndex` 改为分块逐块 `XXH3` 校验。
 4. **同/跨进程快照隔离边写边读（SWMR）与零子进程原地崩溃恢复**：
    - 写者与写者间仅以单字节 OS 排他锁互斥；读者零锁并发 `pread`/`ReadFile`（Windows 用 `FILE_FLAG_OVERLAPPED` + `FILE_SHARE_READ | FILE_SHARE_WRITE`）。
-   - 显式打开意图守卫：普通 `open` 只接受已封存文件；`USS_OPEN_LIVE_READ` 允许同/跨进程快照隔离边写边读并经 `refresh()` 原子推进水位线；`USS_OPEN_RECOVER_READONLY` 直接原地零拷贝读取崩溃文件最后一个完好 `Superblock` 提交点。因极简二进制格式仅 5 类定长头且全程可 Fuzz 验证，**取消强制独立恢复子进程架构**（`uss-cli verify/recover` 仍可作离线独立体检工具）。
+   - 显式打开意图守卫：普通 `open` 只接受已封存文件；`USS_OPEN_LIVE_READ` 允许同/跨进程快照隔离边写边读并经 `refresh()` 原子推进水位线；`USS_OPEN_RECOVER_READONLY` 直接原地零拷贝读取崩溃文件最后一个完好 `Superblock` 提交点。因原生格式采用受检定长头且可对解析边界做 Fuzz 验证，**取消强制独立恢复子进程架构**（`uss-cli verify/recover` 仍可作离线独立体检工具）。
 5. **GPU 批量直通规划（优先 Vulkan，其次 CUDA）**：
    - 编解码分层：**`shuffle + lz4`**（raw LZ4 block，Sub-Chunk `32–64 KiB` 适配 GPU 48–64 KiB Shared Memory）为 **Vulkan 优先主力 GPU 直通编码**（跨 AMD/Intel/NVIDIA Compute Shader 可控，且 1:1 兼容 CUDA `nvCOMP`）；**`shuffle + zstd`**（RFC 8878 帧，`128–512 KiB`）定位为高压缩比归档/CPU 多核 + CUDA `nvCOMP`；预留 **`shuffle + gdeflate`**（64 KiB 32-lane 并行，适配跨厂商 Vulkan `vkdeflate` / `VK_NV_memory_decompression` / CUDA `nvCOMP`）；保留 **`none`**。
    - 原生对齐 Vulkan `SSBO`：Sub-Chunk 起始 **16B（`uvec4`）对齐**、有效位图按 **`uint32`（4B）对齐**（无需 `VK_KHR_8bit_storage`）、`read_raw_subchunks_push()` 输出 **`std430` 兼容 32B 描述表**，一套 `void*` 接口通吃 Vulkan Mapped/ReBAR Buffer 与 CUDA Pinned Memory。
