@@ -18,7 +18,12 @@
 
 ## 沿一条 A 波审阅
 
-[设备事实与反例](SCENARIO_AUDIT.md#waveform-evidence) → [Pattern 与公共原语](DATA_SPEC.md#pat-01) → [全波准入](DATA_SPEC.md#wav-01) → [质量和默认代表](DATA_SPEC.md#qual-01) → [公共访问与专属解释](SDK_CONTRACT.md#pattern-access) → [写入与查回](SDK_CONTRACT.md#waveform-io) → [独立验例](SPEC_TEST_PLAN.md#waveform-cases)。[D-20～22](DECISION_DIRECTIONS.md#pattern-wire) 是仍需审阅的编码与设备边界，不能把 H/P 样例当成完整格式。下一轮从 [Frame、事件与位置](DECISION_DIRECTIONS.md#frame-review) 继续。
+- **当前评审：[哪些技术需要不同的采集模型？](DECISION_DIRECTIONS.md#frame-review)** 先比较收发关系和实收输出，再讨论哪些事实归 Pattern。
+  - 记录是什么：[设备事实](SCENARIO_AUDIT.md#waveform-evidence) → [公共原语](DATA_SPEC.md#pat-01) → [全波准入](DATA_SPEC.md#wav-01)。
+  - 在哪里取得：[行扫反例](SCENARIO_AUDIT.md#line-evidence) → [记录身份](DATA_SPEC.md#rec-01) → [位置依据](DATA_SPEC.md#pos-01)。
+  - 如何复核：[质量和默认代表](DATA_SPEC.md#qual-01) → [公共访问与专属解释](SDK_CONTRACT.md#pattern-access) → [写入与查回](SDK_CONTRACT.md#waveform-io) → [独立验例](SPEC_TEST_PLAN.md#waveform-cases)。
+
+[D-20～22](DECISION_DIRECTIONS.md#pattern-wire) 是仍需审阅的编码与设备边界，不能把 H/P 样例当成完整格式。
 
 ## 契约锚点快速入口
 

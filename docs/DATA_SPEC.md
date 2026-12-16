@@ -149,7 +149,7 @@ OverlaySidecar (.uss.ext，file_role = OverlaySidecar；强绑定 source_file_uu
 
 原始波形路径下 Scan 内所有流共用 Frame 轴。采集层归组提交完整 Frame 或批次。**完整指记录结构闭合，不要求每束都收到**：所有应有槽位均显式声明整波或缺失，按定义提交关联数据。少一束时保留该槽位，不把后续波形前移。SDK 不做时间配准、帧号回绕展开或晚到补写。
 
-同一 Frame 不证明各事件同时激发；位置相同不合并 Frame，帧序相邻也不证明空间相邻。帧内时序与位置参考的待核对情景见 [D-24](DECISION_DIRECTIONS.md#frame-review)。
+同一 Frame 不证明各事件同时激发；位置相同不合并 Frame，帧序相邻也不证明空间相邻。计划点号、控制器脉冲总数和图像列号都不能代替记录身份。图上空位不足以证明某个已知槽位缺波，未入图的实收记录仍按身份可读。见[行扫反例](SCENARIO_AUDIT.md#line-evidence)与 [D-24](DECISION_DIRECTIONS.md#frame-review)。
 
 <a id="rec-02"></a>
 ### REC-02：64 位计数与边界〔确定〕
