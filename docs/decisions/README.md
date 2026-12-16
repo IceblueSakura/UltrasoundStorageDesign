@@ -39,5 +39,6 @@
 | [ADR-0031](0031-patterns-and-common-primitives.md) | Pattern、超声公共原语与物理存储解耦 | **已采纳**；不再按未知 Pattern 拒开整文件 | PAT-01、ID-01 |
 | [ADR-0032](0032-waveform-admission.md) | 首版全波须有确定的信号含义和时间轴，不强求定量标定 | **已采纳** | WAV-01/02 |
 | [ADR-0033](0033-waveform-presence-and-quality.md) | 整波留存、设备质量与默认代表资格分离 | **已采纳** | STA-01、QUAL-01、ACCESS-01 |
+| [ADR-0034](0034-whole-waveform-retention.md) | 波形按整条保留，按需读窗；取消逐门片段归档 | **已采纳** | RET-01、WAV-02、ACCESS-01 |
 
 新增决定按下一个编号追加；被替代的记录保留原文，状态标注“已被 ADR-xxxx 替代”。

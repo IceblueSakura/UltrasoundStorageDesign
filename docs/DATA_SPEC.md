@@ -54,7 +54,8 @@
 <a id="ret-01"></a>
 ### RET-01：保留模式、结束状态与部分成果〔确定〕
 
-- **保留模式分期**：逻辑架构支持 `full_wave`（全波）、`FeatureOnly`（仅特征）与 `wave_and_feature`（流式硬件特征与选择性留波）；Batch 1 落地 `full_wave` + 伴生/尾部/旁路 C 扫快照，`FeatureOnly`、`wave_and_feature` 与 `FMC` 在枚举中保留预留口，于 Batch 4 统一展开。仅特征采集封存后不可被离线重算覆盖。
+- **保留范围**：`full_wave` 指保留采集时选定采样范围内的完整 A 扫，缺失按 [STA-01](#sta-01) 明示。RF、整流、包络等表示及实际硬件处理另按 [WAV-01](#wav-01) 声明；全波不保证能还原处理前信号。按[样本窗口读取](#access-01)不改变保留范围，不提供逐条按门保存片段的模式（[ADR-0034](decisions/0034-whole-waveform-retention.md)）。
+- **分期与来源**：Batch 1 采用 `full_wave`，可另有伴生、尾部或旁路快照。Batch 4 的 `FeatureOnly` 只留特征，`wave_and_feature` 为流式硬件特征与选择性保留的**整条**波形，须区分主动不留与采集缺失。硬件直出特征是不可覆盖的采集记录，不等同于软件计算后仅交付特征。FMC 是采集 Pattern，见 [FMC-01](#fmc-01)。
 - **状态分离与部分成果**：`full_wave` 下按 [STA-01](#sta-01) 区分整波留存与缺失，按 [QUAL-01](#qual-01) 记录质量。区分存储状态（活动、已完成、已取消）与业务结束原因：外设故障而存储健康时可正常闭合非空 Scan 并记录故障原因，不等于文件写失败。`Scan` 显式记录结束状态（`NORMAL_COMPLETE / USER_EARLY_STOP / FAULT_ABORTED / CANCELLED_EMPTY`），配合文件内已声明未采集的空 `Region` 如实表达缺口。正常封存须满足非空约束（[LIF-01](#lif-01)）。
 
 <a id="rel-01"></a>

@@ -203,7 +203,7 @@
   - 结合 `D-02`/`D-03`/`D-04`/`D-09` 首批真实设备样本校准默认参数并可选交付 `.nde` ↔ `.uss` 转换工具；达标后于 `1.0-rc` 启用 `SONAME` / `abidiff` ABI 门禁。
 
 ### Batch 4：全模式 Schema 扩展与 Vulkan 优先 / CUDA 其次 GPU 解压伴随层
-- **扩展采集模式**：启用 FMC 全矩阵映射校验与 `[B, Tx, Rx, S]` 视图、`FeatureOnly` 及 `wave_and_feature`（流式硬件特征表 + 选择性留波多态状态）。不以旧草案的模式枚举分配身份。
+- **扩展 Pattern 与保留方式**：启用 FMC 全矩阵映射校验与 `[B, Tx, Rx, S]` 视图；另按 [RET-01](DATA_SPEC.md#ret-01) 扩展 `FeatureOnly` 及 `wave_and_feature`。不以旧草案的模式枚举分配身份。
 - **可选 GPU 解压伴随层（独立模块，零反向污染 `uss_core`）**：
   - **第一优先级（跨厂商 Vulkan Compute）**：提供 SPIR-V Compute Shader 消费 `uss_core_read_raw_subchunks_push()` 输出的 `std430` 描述表 + 16B 对齐 Sub-Chunk + `uint32` 位图，实现跨 AMD/Intel/NVIDIA 的 `shuffle+lz4`（32–64 KiB LDS 解码）与可选 `shuffle+gdeflate`（64 KiB 32-lane，N 卡支持 `VK_NV_memory_decompression` 快路径）+ GPU `unshuffle`；
   - **第二优先级（CUDA `nvCOMP` + GDS）**：基于 `nvCOMP` 实现 `LZ4` / `Zstd` / `GDeflate` 批量解压 + CUDA `unshuffle` + 可选 `cuFileBatchIOSetUp` 4 KiB 对齐直读；全链路通过与 CPU 解码逐位一致性核对（`CMP-02`）。

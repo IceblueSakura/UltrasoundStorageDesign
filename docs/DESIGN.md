@@ -60,7 +60,7 @@
 | <a id="r-13"></a>R-13 | 仅凭文件与公开 SDK 可访问受支持的公共数据，解释保存的码值与声明时间轴。缺 Pattern 不妨碍公共读取；专属语义、标定及空间换算以实际支持和证据为限，不猜缺项，不依赖 UMS 数据库 |
 | <a id="r-14"></a>R-14 | 彻底零全局库锁，多线程/多进程自由并发 `pread`/`ReadFile`（不阻塞 `.NET` GC Finalizer）；同一句柄不并发；写者间通过 OS 文件唯一 ID + 排他哨兵锁互斥；双层纯 C11 ABI + C++/`.NET`（`net10.0`/`net48`）/Python 薄封装 |
 | <a id="r-15"></a>R-15 | 默认读写路径不交付半份结果：`push` 在 `staging_budget` 内遇错目标缓冲逐字节不变；不改旧提交，发布结果不明时不得宣称未提交；Writer 遇 I/O 错进失败态禁原位重试、禁补写未提交尾部；独立报告错误码与提交状态（`COMMITTED / NOT_COMMITTED / UNKNOWN`） |
-| <a id="r-16"></a>R-16 | 逻辑支持全波、仅特征与流式混合保留（Batch 1 落地 `full_wave`，Batch 4 扩展 `FeatureOnly`/`wave_and_feature`/`FMC`）；`EndStatus`（含 `CANCELLED_EMPTY`）与空 `Region` 如实记录缺口，正常封存拒空壳 |
+| <a id="r-16"></a>R-16 | [保留范围](DATA_SPEC.md#ret-01)与信号处理、采集 Pattern 分开：全波、仅特征或特征与选择性整波；`EndStatus`（含 `CANCELLED_EMPTY`）与空 `Region` 如实记录缺口，正常封存拒空壳 |
 | <a id="r-17"></a>R-17 | 伴生快照（原始区 `FileOpen` 态多次追加）与离线派生快照（尾部扩展版本链或同构旁路容器）共用同一模型，支持 1..N Scan、共享/按层状态与来源、`NOT_DETECTED` 保留波形追溯、历史来源不可篡改 |
 | <a id="r-18"></a>R-18 | `uss_core` 原生提供按帧区间/离散清单/Zone Map/`CellIndex` 查回；`uss_views`（Batch 2）提供 3D 空间索引构建/尾部追加、按 `(x,y,z)` 查 `0~N` 候选与可插拔多回波代表选择 |
 | <a id="r-19"></a>R-19 | 配套轻量命令行工具 `uss-cli`，提供无 GUI 场景下的容器结构检视（`inspect`）、全盘流式完整性核验（`verify`）、崩溃原件只读诊断/显式封存修复（`recover`）与尾部历史扩展精简副本导出（`compact`） |
