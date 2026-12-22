@@ -82,28 +82,28 @@ u64 File::size() const {
     return u64(v.QuadPart);
 }
 namespace {
-// 句柄以 OVERLAPPED 打开；每次调用使用独立事件，等待本次完成。
-template <class Issue> DWORD wait_io(HANDLE h, u64 offset, const char *what, Issue issue) {
+// 句柄以 OVERLAPPED 打开；每次调用使用独立事件，等到本次完成才返回。返回系统错误码，0 为成功。
+template <class Issue> DWORD wait_io(HANDLE h, u64 offset, DWORD &done, Issue issue) {
     struct Event {
         HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         ~Event() { if (h) CloseHandle(h); }
     } ev;
-    if (!ev.h) fail_os("创建等待事件", GetLastError());
+    if (!ev.h) return GetLastError();
     OVERLAPPED ov{};
     ov.Offset = DWORD(offset);
     ov.OffsetHigh = DWORD(offset >> 32);
     ov.hEvent = ev.h;
-    DWORD done = 0;
-    if (!issue(&ov) && GetLastError() != ERROR_IO_PENDING) fail_os(what, GetLastError());
-    if (!GetOverlappedResult(h, &ov, &done, TRUE)) fail_os(what, GetLastError());
-    return done;
+    if (!issue(&ov) && GetLastError() != ERROR_IO_PENDING) return GetLastError();
+    return GetOverlappedResult(h, &ov, &done, TRUE) ? ERROR_SUCCESS : GetLastError();
 }
 } // namespace
 void File::read_exact(u64 offset, void *dst, u64 len) const {
     auto *p = static_cast<u8 *>(dst);
     while (len) {
         DWORD want = DWORD(std::min(len, kMaxChunk));
-        DWORD got = wait_io(native(handle_), offset, "读取文件", [&](OVERLAPPED *ov) { return ReadFile(native(handle_), p, want, nullptr, ov); });
+        DWORD got = 0;
+        const DWORD code = wait_io(native(handle_), offset, got, [&](OVERLAPPED *ov) { return ReadFile(native(handle_), p, want, nullptr, ov); });
+        if (code != ERROR_SUCCESS && code != ERROR_HANDLE_EOF) fail_os("读取文件", code);
         if (got == 0) fail(USS_ERR_IO, "读取到文件末尾之外");
         p += got, offset += got, len -= got;
     }
@@ -113,7 +113,9 @@ void File::write_all(u64 offset, const void *src, u64 len) {
     auto *p = static_cast<const u8 *>(src);
     while (len) {
         DWORD want = DWORD(std::min(len, kMaxChunk));
-        DWORD put = wait_io(native(handle_), offset, "写入文件", [&](OVERLAPPED *ov) { return WriteFile(native(handle_), p, want, nullptr, ov); });
+        DWORD put = 0;
+        const DWORD code = wait_io(native(handle_), offset, put, [&](OVERLAPPED *ov) { return WriteFile(native(handle_), p, want, nullptr, ov); });
+        if (code != ERROR_SUCCESS) fail_os("写入文件", code);
         if (put == 0) fail(USS_ERR_IO, "写入没有进展");
         p += put, offset += put, len -= put;
     }
@@ -123,14 +125,12 @@ void File::sync() {
     if (!FlushFileBuffers(native(handle_))) fail_os("同步文件", GetLastError());
 }
 void File::lock_writer() {
-    OVERLAPPED ov{};
-    ov.Offset = DWORD(kLockOffset);
-    ov.OffsetHigh = DWORD(kLockOffset >> 32);
-    if (!LockFileEx(native(handle_), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) {
-        DWORD code = GetLastError();
-        if (code == ERROR_LOCK_VIOLATION || code == ERROR_IO_PENDING) fail(USS_ERR_LOCKED, "文件正由另一个写者使用");
-        fail_os("取得写者锁", code);
-    }
+    DWORD unused = 0;
+    const DWORD code = wait_io(native(handle_), kLockOffset, unused, [&](OVERLAPPED *ov) {
+        return LockFileEx(native(handle_), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, ov);
+    });
+    if (code == ERROR_LOCK_VIOLATION) fail(USS_ERR_LOCKED, "文件正由另一个写者使用");
+    if (code != ERROR_SUCCESS) fail_os("取得写者锁", code);
 }
 void File::sync_parent_directory(const std::string &) {
     // NTFS 的目录项随文件元数据日志提交，没有对应的目录同步调用。

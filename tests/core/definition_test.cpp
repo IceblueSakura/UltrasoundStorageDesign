@@ -36,11 +36,15 @@ TEST_SUITE("definition") {
             {R"("role":"quality")", R"("role":"qualty")"},
             {R"("role":"timestamp_mono_ns","dtype":"i64")", R"("role":"timestamp_mono_ns","dtype":"i32")"},
             {R"("time":"t")", R"("time":"cell")"},
+            {R"("amplitude_unit":"raw_counts")", R"("amplitude_unit":"raw_counts","compression_mode":"peak_hold")"},
+            {R"("amplitude_unit":"raw_counts")", R"("amplitude_unit":"raw_counts","adc_sample_rate_hz":0)"},
             {R"("version":"1.0")", R"("version":"1")"},
             {R"("id":"uss.single-element")", R"("id":"USS")"},
         };
         CHECK(parse_status(s.public_json, s.pattern_json) == USS_OK);
         for (auto &[from, to] : cases) CHECK_MESSAGE(parse_status(replaced(s.public_json, from, to), s.pattern_json) == USS_ERR_INVALID_DEFINITION, to);
+        const char *const decimated = R"("amplitude_unit":"raw_counts","compression_mode":"peak_hold","adc_sample_rate_hz":100e6)";
+        CHECK(parse_status(replaced(s.public_json, R"("amplitude_unit":"raw_counts")", decimated), s.pattern_json) == USS_OK);
     }
 
     TEST_CASE("专属定义须与公共定义逐项对应") {
@@ -68,6 +72,30 @@ TEST_SUITE("definition") {
         CHECK(!check_pattern_definition(d, "", USS_ERR_INVALID_DEFINITION));
         CHECK(d.groups.size() == 1);
         CHECK(parse_status(replaced(s.public_json, R"("version":"1.0")", R"("version":"2.0")"), "") == USS_OK);
+    }
+
+    TEST_CASE("元素极多的数组：内存与 JSON 本身的大小相当") {
+        // 每项若另建带路径的对象，三千万项就要数 GiB，超过测试进程的内存上限。
+        std::string zeros(60'000'000, '0');
+        for (std::size_t i = 1; i < zeros.size(); i += 2) zeros[i] = ',';
+        zeros.back() = ' ';
+        const std::string json = R"({"region_index":0,"region_id":"R","bounds":{"unit":"mm","min":[)" + zeros + R"(],"max":[0]}})";
+        CHECK(status_of([&] { parse_region_definition(json, USS_ERR_INVALID_DEFINITION); }) == USS_ERR_INVALID_DEFINITION);
+    }
+
+    TEST_CASE("数万个平面的派生图定义：各平面的状态与来源对应正确") {
+        constexpr u32 pairs = 30000;
+        std::string planes = R"({"name":"f","role":"source_frame","dtype":"u64"})";
+        for (u32 i = 0; i < pairs; ++i) {
+            const std::string n = std::to_string(i);
+            planes += R"(,{"name":"v)" + n + R"(","role":"value","dtype":"u8","unit":"x","quantity_kind":"k"},{"name":"s)" + n + R"(","role":"status","dtype":"u8","of":"v)" + n + "\"}";
+        }
+        const RasterDef d = parse_raster_definition(R"({"raster_id":"C","source_scans":[{"scan_index":0,"scan_id":"S"}],"layout":{"type":"grid","height":1,"width":1,
+          "tile_height":1,"tile_width":1,"crs_ref":"w","row_axis":{"name":"V","origin":0,"step":1,"unit":"mm"},"col_axis":{"name":"U","origin":0,"step":1,"unit":"mm"}},
+          "planes":[)" + planes + "]}", USS_ERR_INVALID_DEFINITION);
+        bool right = true;
+        for (u32 i = 0; i < pairs; ++i) right &= d.companion(1 + 2 * i, "status") == 2 + 2 * i && d.companion(1 + 2 * i, "source_frame") == 0u && !d.companion(1 + 2 * i, "source_stream");
+        CHECK(right);
     }
 
     TEST_CASE("嵌套过深的 JSON 被拒绝") {

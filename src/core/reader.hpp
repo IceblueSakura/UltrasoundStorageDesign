@@ -45,7 +45,10 @@ public:
         LeafEntry entry;
         RasterHead head;
     };
-    const RasterView &raster(u32 index);
+    using RasterPtr = std::shared_ptr<const RasterView>;
+    RasterPtr raster(u32 index);
+    LeafEntry raster_entry(u32 index);
+    u32 find_raster(std::string_view id);
     // 输出排列为 [行][列][分量]。
     void read_plane(u32 raster, u32 plane, u32 row, u32 rows, u32 col, u32 cols, std::span<u8> out);
 
@@ -74,7 +77,7 @@ private:
     };
     View load_view(const Slot &slot) const;
     Bytes read_head(const LeafEntry &e, u16 type, const BlockDetail &d) const;
-    LeafEntry block_at(u16 kind, u16 group, u32 scan, u64 frame);
+    LeafEntry block_at(u16 kind, u16 group, u32 scan, u64 frame, u64 n_frames);
 
     File file_;
     uss_open_intent intent_;
@@ -83,7 +86,9 @@ private:
     std::optional<std::string> meta_;
     // 定义一经写入不再改变，刷新后仍可用。
     std::unordered_map<u32, ScanView> scans_;
-    std::unordered_map<u32, RasterView> rasters_;
+    // 最近用过的派生图头段在前。一个头段可达 256 MiB，因此按总大小限制，至少保留一个。
+    static constexpr u64 kCachedHeads = 64ull << 20;
+    std::list<std::pair<u32, RasterPtr>> rasters_;
 };
 
 } // namespace uss

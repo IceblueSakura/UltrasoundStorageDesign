@@ -89,8 +89,8 @@ typedef struct uss_writer_options {
 USS_API uss_status uss_core_writer_create(const char *path, const uss_writer_options *options, uss_writer **out);
 
 /*
- * 新建旁路文件，用来保存主文件的派生图。source_path 可以是正在写入或已封存的主文件：
- * 身份从中读取；新建或封存旁路时主文件已封存，就另绑定其内容指纹。
+ * 新建旁路文件，用来保存主文件的派生图。source_path 可以是正在写入或已封存的主文件，在关闭写者之前一直打开。
+ * 身份从中读取；新建或封存旁路时主文件已封存，就另绑定其内容指纹，见 uss_file_info.binds_source_content。
  * 返回的写者只接受 add_raster、flush 和封存。来源 Scan 须已完成。
  */
 USS_API uss_status uss_core_sidecar_create(const char *path, const char *source_path, const uss_writer_options *options, uss_writer **out);
@@ -173,7 +173,11 @@ typedef enum uss_writer_state {
 typedef enum uss_publish_state {
     USS_PUBLISH_DONE = 0,          /* 最近一次发布已完成 */
     USS_PUBLISH_NOT_PUBLISHED = 1, /* 最近一次发布确定没有发生 */
-    USS_PUBLISH_UNKNOWN = 2        /* 写头部或其后的同步报错，结果须重开文件核实 */
+    /*
+     * 写头部或其后的同步报错，不知道有没有落盘。关闭写者后调用 uss_core_repair_seal，成功后重开核实帧数。
+     * 补封存之前只读重开看到的内容可能只在系统缓存里，不能据此释放原始数据。
+     */
+    USS_PUBLISH_UNKNOWN = 2
 } uss_publish_state;
 
 typedef struct uss_writer_progress {
@@ -225,6 +229,7 @@ typedef struct uss_file_info {
     uint32_t completed_scan_count;
     int32_t active_scan;
     uint32_t raster_count;
+    uint32_t binds_source_content; /* 旁路是否绑定了主文件封存后的内容；0 表示只按文件标识配对 */
 } uss_file_info;
 
 USS_API uss_status uss_core_reader_file_info(uss_reader *reader, uss_file_info *out);
@@ -382,7 +387,10 @@ USS_API int32_t uss_core_report_passed(const uss_report *report);
 USS_API const char *uss_core_report_json(const uss_report *report);
 USS_API void uss_core_report_free(uss_report *report);
 
-/* 为崩溃后没有写者的未封存文件补上带失败标记的封存。会修改文件头部。 */
+/*
+ * 为崩溃后没有写者的未封存文件补上带失败标记的封存，并保证头部已落盘。
+ * 已封存的文件保持原来的封存状态，只重写头部、补齐备用槽；因此失败后可以重复调用。只修改文件头部。
+ */
 USS_API uss_status uss_core_repair_seal(const char *path, int32_t failure_code);
 
 #ifdef __cplusplus

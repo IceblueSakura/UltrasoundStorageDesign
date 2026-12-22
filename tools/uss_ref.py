@@ -278,7 +278,8 @@ def check_signal(s, where) -> tuple[str, int]:
         adc_bit_alignment=("none",) if dt == "f32" else ("lsb", "msb"), start_delay_ns="num", raw_zero_offset="num",
         amplitude_unit="str", ref_db="num" if mode == "log_db" else "num?", adc_sample_rate_hz="num?",
         full_scale_raw="num?", saturation_min_val="num?", saturation_max_val="num?")
-    low, high = s.get("saturation_min_val"), s.get("saturation_max_val")
+    low, high, rate = s.get("saturation_min_val"), s.get("saturation_max_val"), s.get("adc_sample_rate_hz")
+    need(rate > 0 if rate is not None else comp in (None, "none"), where, "有硬件抽取时须写明 adc_sample_rate_hz，且应 > 0")
     need(low is None or high is None or low <= high, where, "触限下限大于上限")
     need(1 <= n <= MAX_BLOCK // WIDTH[dt], where, f"sample_count {n} 不合法，或一条波超过 16 MiB")
     need(comp != "min_max" or n % 2 == 0, where, "min_max 的 sample_count 应为偶数")

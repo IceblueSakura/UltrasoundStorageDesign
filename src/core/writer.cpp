@@ -94,20 +94,25 @@ void Writer::require_state(uss_writer_state s, const char *what) const {
 
 Writer::Writer(const std::string &path, std::string_view meta, Uuid uuid) { create(path, meta, uuid); }
 
-Writer::Writer(const std::string &path, const std::string &source_path, std::string_view meta, Uuid uuid) : source_path_(source_path) {
-    const Reader source(source_path, USS_OPEN_LIVE_READ);
-    const Slot &s = source.slot();
+// 主文件一直开着：之后切换当前目录、改名或同名替换，都不会让旁路指向别的文件。
+Writer::Writer(const std::string &path, const std::string &source_path, std::string_view meta, Uuid uuid)
+    : source_(std::make_unique<Reader>(source_path, USS_OPEN_LIVE_READ)) {
+    const Slot &s = source_->slot();
     if (s.file_role != 1) fail(USS_ERR_INVALID_ARGUMENT, "旁路的来源应为采集主文件");
     slot_.file_role = 2;
     slot_.source_file_uuid = s.file_uuid;
-    bind_source_content(s);
+    bind_source_content();
     create(path, meta, uuid);
 }
+Writer::~Writer() = default;
 
-void Writer::bind_source_content(const Slot &source) {
-    if (source.lifecycle == kLive) return;
+void Writer::bind_source_content() {
+    if (!source_ || slot_.optional_features & kBindsSourceRoot) return;
+    source_->refresh();
+    const Slot &s = source_->slot();
+    if (s.lifecycle == kLive) return;
     slot_.optional_features |= kBindsSourceRoot;
-    slot_.source_root_xxh3 = source.root_xxh3;
+    slot_.source_root_xxh3 = s.root_xxh3;
 }
 
 void Writer::create(const std::string &path, std::string_view meta, Uuid uuid) {
@@ -201,13 +206,17 @@ void Writer::commit() {
     dirty_ = false;
 }
 
-u32 Writer::add_definition(u16 type, u16 kind, u32 index, std::string_view json) {
+// 目录、标识表和计数一起变化；中途失败时写者停止，不会带着不一致的目录继续。
+u32 Writer::add_definition(u16 type, u16 kind, std::string_view json, const std::string &id, std::unordered_set<std::string> &ids, u32 &count) {
+    const u32 index = count;
     guarded([&] {
         Bytes record(kEnvelopeSize);
         record.insert(record.end(), json.begin(), json.end());
         LeafEntry e = append_record(type, 0, record, 8);
         e.key = {kind, 0, 0, index};
         directory_.put(e);
+        ids.insert(id);
+        ++count;
     });
     return index;
 }
@@ -217,9 +226,7 @@ u32 Writer::add_region(std::string_view json) {
     if (sidecar()) fail(USS_ERR_INVALID_STATE, "旁路只保存派生图");
     const RegionDef r = parse_region_definition(json, USS_ERR_INVALID_DEFINITION);
     catalog_.check(r, USS_ERR_INVALID_DEFINITION);
-    add_definition(kRegionDef, kEntryRegion, r.index, json);
-    catalog_.regions.push_back(r.id);
-    return root_.n_regions++;
+    return add_definition(kRegionDef, kEntryRegion, json, r.id, catalog_.regions, root_.n_regions);
 }
 
 u32 Writer::add_scan_group(std::string_view json) {
@@ -227,9 +234,7 @@ u32 Writer::add_scan_group(std::string_view json) {
     if (sidecar()) fail(USS_ERR_INVALID_STATE, "旁路只保存派生图");
     const ScanGroupDef g = parse_scan_group_definition(json, USS_ERR_INVALID_DEFINITION);
     catalog_.check(g, USS_ERR_INVALID_DEFINITION);
-    add_definition(kScanGroupDef, kEntryScanGroup, g.index, json);
-    catalog_.groups.push_back(g.id);
-    return root_.n_scan_groups++;
+    return add_definition(kScanGroupDef, kEntryScanGroup, json, g.id, catalog_.groups, root_.n_scan_groups);
 }
 
 u32 Writer::add_raster(std::string_view json, std::span<const uss_input> planes, uss_compression compression) {
@@ -239,11 +244,11 @@ u32 Writer::add_raster(std::string_view json, std::span<const uss_input> planes,
     head.json = json;
     head.def = parse_raster_definition(json, USS_ERR_INVALID_DEFINITION);
     const RasterDef &d = head.def;
-    if (std::find(raster_ids_.begin(), raster_ids_.end(), d.id) != raster_ids_.end()) fail(USS_ERR_INVALID_DEFINITION, "raster_id 重复");
+    if (raster_ids_.count(d.id)) fail(USS_ERR_INVALID_DEFINITION, "raster_id 重复");
 
     // 来源须是主文件里已完成的 Scan，且逐格来源不越界。
-    Reader source(source_path_, USS_OPEN_LIVE_READ);
-    if (source.slot().file_uuid != slot_.source_file_uuid) fail(USS_ERR_SIDECAR_MISMATCH, "来源路径上已经是另一个文件");
+    Reader &source = *source_;
+    source.refresh();
     std::unordered_map<u32, std::pair<u64, u32>> limits; // Scan 序号 → 帧数、流数
     for (auto &[i, id] : d.sources) {
         const ScanDetail detail = source.scan_detail(i);
@@ -285,7 +290,7 @@ u32 Writer::add_raster(std::string_view json, std::span<const uss_input> planes,
         detail.head_xxh3 = xxh3(ByteView(record).subspan(kEnvelopeSize, std::size_t(head_len)));
         e.detail = detail.encode();
         directory_.put(e);
-        raster_ids_.push_back(d.id);
+        raster_ids_.insert(d.id);
         ++root_.n_rasters;
         commit();
     });
@@ -315,6 +320,9 @@ u32 Writer::begin_scan(const ScanOptions &o) {
         const u64 frames = std::clamp<u64>(shard_target / g.frame_bytes(), 1, kMaxShardFrames);
         l.sub_frames = u32(std::clamp<u64>(sub_target / (l.tile * wave), 1, frames));
         l.shard_frames = u32(frames / l.sub_frames * l.sub_frames);
+        const u64 rows = l.shard_frames / l.sub_frames, tiles = (g.streams + l.tile - 1) / l.tile;
+        if (kShardHeaderSize + rows * tiles * kSubChunkSize + l.shard_frames * row_words(g.streams) * 4 > kMaxHead)
+            fail(USS_ERR_OUT_OF_RANGE, "流组“" + g.name + "”分块过细，写满的 Shard 头段会超过 256 MiB；请增大子块或减小 Shard");
         s.layouts.push_back(l);
     }
     s.waves.resize(s.def.groups.size());
@@ -335,7 +343,7 @@ u32 Writer::begin_scan(const ScanOptions &o) {
         s.entry.key = {kEntryScan, 0, index, 0};
         s.entry.detail = ScanDetail{}.encode();
         directory_.put(s.entry);
-        catalog_.scans.push_back({s.def.scan_id, false});
+        catalog_.add_scan(s.def.scan_id, false);
         ++root_.n_scans;
         root_.active_scan = last_scan_ = i32(index);
         accepted_ = committed_ = 0;
@@ -433,7 +441,6 @@ void Writer::write_shard(u32 group) {
     ShardHead head;
     head.header = {u32(root_.active_scan), u16(group), codec_for(g.dtype), u8(g.elem_size), b.frame_start, b.frames, rows * tiles, 0};
     const u64 head_len = kShardHeaderSize + u64(rows) * tiles * kSubChunkSize + b.valid.size() * 4;
-    if (head_len > kMaxHead) fail(USS_ERR_OUT_OF_RANGE, "分块过细，Shard 头段超过上限；请增大子块或减小 Shard");
     Bytes record(kEnvelopeSize + std::size_t(head_len));
     record.reserve(record.size() + b.data.size() / 2);
     Bytes raw;
@@ -593,14 +600,7 @@ void Writer::seal() {
     require_state(USS_WRITER_IDLE, "封存");
     if (sidecar() ? !root_.n_rasters : !root_.n_scans_completed) fail(USS_ERR_INVALID_STATE, "至少要有一个已完成的 Scan（旁路为一张派生图）才能封存");
     flush();
-    if (sidecar() && !(slot_.optional_features & kBindsSourceRoot)) {
-        // 新建旁路时主文件可能还在写入；现在已封存就补上内容指纹。主文件已移走时保持只按文件标识绑定。
-        try {
-            const Reader source(source_path_, USS_OPEN_LIVE_READ);
-            if (source.slot().file_uuid == slot_.source_file_uuid) bind_source_content(source.slot());
-        } catch (const Error &) {
-        }
-    }
+    bind_source_content(); // 新建旁路时主文件可能还在写入。读不到主文件就报错，不悄悄留下没有指纹的旁路
     guarded([&] { publish_seal(kSealed, 0); });
 }
 
@@ -608,6 +608,10 @@ void Writer::seal_with_failure(i32 code) {
     require_state(USS_WRITER_FAILED, "按失败封存");
     if (publish_ == USS_PUBLISH_UNKNOWN) fail(USS_ERR_INVALID_STATE, "最近一次发布的结果未知；请关闭写者后用补封存处理");
     if (!has_content_) fail(USS_ERR_INVALID_STATE, "还没有任何已提交的数据，没有可封存的内容");
+    try {
+        bind_source_content();
+    } catch (const Error &) { // 失败封存以保住已提交的内容为先；是否绑定由文件信息如实给出
+    }
     guarded([&] { publish_seal(kSealedWithFailure, code); });
 }
 

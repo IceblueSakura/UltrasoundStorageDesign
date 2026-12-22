@@ -44,7 +44,7 @@ Input = type("Input", (ct.Structure,), {"_fields_": [("data", P), ("data_len", U
 Batch = struct("Batch", ("groups_n", U32), ("columns_n", U32), ("reserved", U32), ("frames", U64), ("groups", ct.POINTER(Input)), ("columns", ct.POINTER(Input)))
 FileInfo = struct("FileInfo", ("lifecycle", U32), ("role", U32), ("failure_code", I32), ("uuid", U8 * 16), ("source_uuid", U8 * 16), ("commit_seq", U64),
                   ("size", U64), ("root_xxh3", U64), ("created", I64), ("committed", I64), ("regions", U32), ("sgroups", U32), ("scans", U32),
-                  ("completed", U32), ("active", I32), ("rasters", U32))
+                  ("completed", U32), ("active", I32), ("rasters", U32), ("binds", U32))
 ScanInfo = struct("ScanInfo", ("state", U32), ("end", U32), ("reason", I32), ("frames", U64), ("events", U32), ("groups", U32), ("streams", U32),
                   ("columns", U32), ("pattern_check", U32))
 GroupInfo = struct("GroupInfo", ("dtype", U32), ("width", U32), ("streams", U32), ("first", U32), ("samples", U32))
@@ -162,9 +162,9 @@ def check_fixture(lib, path, expected, warned=False):
     intent = RECOVER if expected["slots"][expected["selected_slot"]]["lifecycle"] == 0 else SEALED
     r, name, slot, root = Reader(lib, path, intent), path.name, expected["slots"][expected["selected_slot"]], expected["root"]
     f = r.file
-    same([f.commit_seq, f.lifecycle, f.role, f.failure_code, f.size, f"0x{f.root_xxh3:016x}", f.regions, f.sgroups, f.scans, f.completed, f.active, f.rasters],
+    same([f.commit_seq, f.lifecycle, f.role, f.failure_code, f.size, f"0x{f.root_xxh3:016x}", f.regions, f.sgroups, f.scans, f.completed, f.active, f.rasters, f.binds],
          [slot[k] for k in ("commit_seq", "lifecycle", "file_role", "failure_code", "committed_file_size", "root_xxh3")]
-         + [root[k] for k in ("n_regions", "n_scan_groups", "n_scans", "n_scans_completed", "active_scan", "n_rasters")], name + " 头部")
+         + [root[k] for k in ("n_regions", "n_scan_groups", "n_scans", "n_scans_completed", "active_scan", "n_rasters")] + [slot["optional_features"] & 1], name + " 头部")
     same(json.loads(r.json(0)), expected["container_meta"], name + " 容器信息")
     for kind, key in ((3, "regions"), (4, "scan_groups")):
         same([json.loads(r.json(kind, i)) for i in range(len(expected[key]))], expected[key], f"{name} {key}")
@@ -491,7 +491,9 @@ def part_cli(lib, work, _):
     path.write_bytes((fx.OUT / "live.uss").read_bytes())
     run(0, "recover", path, "--repair-seal", 9)
     run(0, "verify", path)
-    run(2, "recover", path, "--repair-seal", 9)
+    sealed = path.read_bytes()
+    run(0, "recover", path, "--repair-seal", 5)                                # 已封存：可以重复执行，内容不变
+    same(sha(path.read_bytes()), sha(sealed), "再次补封存后的文件")
     r = ref.RefReader(path)
     r.verify()
     same([r.head["lifecycle"], r.head["failure_code"], r.warnings], [2, 9, []], "补封存后的头部")

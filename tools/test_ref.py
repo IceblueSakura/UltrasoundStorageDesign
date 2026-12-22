@@ -346,6 +346,7 @@ BAD_PUBLIC = {
     "一条波超过 16 MiB": (SIG + ("sample_count",), (16 << 20) + 1), "采样间隔为 0": (SIG + ("sample_interval_ns",), 0),
     "整数写成小数": (SIG + ("sample_count",), 64.0), "有效位过多": (SIG + ("adc_effective_bits",), 9),
     "触限上下限颠倒": (SIG + ("saturation_min_val",), 256), "单位为空": (SIG + ("amplitude_unit",), ""),
+    "抽取而无 ADC 频率": (SIG + ("compression_mode",), "peak_hold"), "ADC 频率为 0": (SIG + ("adc_sample_rate_hz",), 0),
     "时间戳两分量": (("columns", 0, "components"), 2), "列名过长": (("columns", 5), mk.column("名" * 22, "custom", "u8")),
     "编码器列不是整数": (("columns", 1, "dtype"), "f64"), "编码器缺零点": (("position", "axes", 0, "zero_offset_counts"), ...),
     "没有轴": (("position", "axes"), []), "位置来源为空": (("position", "source"), None), "位置是空对象": (("position",), {}),

@@ -189,6 +189,56 @@ TEST_SUITE("raster") {
         }
     }
 
+    TEST_CASE("主文件改名后原路径换成别的文件：旁路仍绑定原来的主文件") {
+        TempFile main_path, moved_path, side_path;
+        const Sample s = single_element("S1", {{"i16", 1, 32}});
+        const Input in = Input::make(s, 10, 1);
+        const std::string a = grid_json(6, 5, 4, 4, "A");
+        const Planes p = make_planes(parse_raster_definition(a, USS_ERR_INVALID_DEFINITION), 10, 1, 5);
+        auto w = std::make_unique<Writer>(main_path.str(), "", Uuid{});
+        w->begin_scan(options(s));
+        in.append_to(*w, 0, 10);
+        w->complete_scan(USS_END_NORMAL, 0);
+        Writer side(side_path.str(), main_path.str(), "", {});
+        side.add_raster(a, p.inputs(), USS_COMPRESS_LZ4);
+        w->seal();
+        w.reset();
+        std::filesystem::rename(native_path(main_path.str()), native_path(moved_path.str()));
+        write_main(main_path.str(), in, s);
+        side.seal();
+        const Reader m(moved_path.str(), USS_OPEN_SEALED_ONLY), r(side_path.str(), USS_OPEN_SEALED_ONLY);
+        CHECK(r.slot().source_file_uuid == m.slot().file_uuid);
+        CHECK((r.slot().optional_features & kBindsSourceRoot) != 0);
+        CHECK(r.slot().source_root_xxh3 == m.slot().root_xxh3);
+    }
+
+    TEST_CASE("封存旁路时读不到主文件：报错而不是悄悄少绑定，处理后可以重试") {
+        TempFile main_path, side_path;
+        const Sample s = single_element("S1", {{"i16", 1, 32}});
+        const std::string a = grid_json(6, 5, 4, 4, "A");
+        const Planes p = make_planes(parse_raster_definition(a, USS_ERR_INVALID_DEFINITION), 10, 1, 5);
+        Writer w(main_path.str(), "", {});
+        w.begin_scan(options(s));
+        Input::make(s, 10, 1).append_to(w, 0, 10);
+        w.complete_scan(USS_END_NORMAL, 0);
+        Writer side(side_path.str(), main_path.str(), "", {});
+        side.add_raster(a, p.inputs(), USS_COMPRESS_LZ4);
+        w.seal();
+        auto put = [&](const Bytes &head) {
+            std::fstream f(native_path(main_path.str()), std::ios::binary | std::ios::in | std::ios::out);
+            f.write(reinterpret_cast<const char *>(head.data()), std::streamsize(head.size()));
+        };
+        const Bytes good = read_all(main_path.str());
+        put(Bytes(kHeaderSize));
+        CHECK(status_of([&] { side.seal(); }) == USS_ERR_CORRUPT_HEADER);
+        uss_writer_progress state{};
+        side.progress(state);
+        CHECK(state.state == USS_WRITER_IDLE);
+        put(Bytes(good.begin(), good.begin() + kHeaderSize));
+        side.seal();
+        CHECK(Reader(side_path.str(), USS_OPEN_SEALED_ONLY).slot().source_root_xxh3 == Reader(main_path.str(), USS_OPEN_SEALED_ONLY).slot().root_xxh3);
+    }
+
     TEST_CASE("区域、拼接组与复检目标的引用") {
         TempFile path;
         Writer w(path.str(), "", {});

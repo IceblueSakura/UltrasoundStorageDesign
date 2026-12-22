@@ -67,7 +67,7 @@ int inspect(const char *path) {
     static const char *scope[] = {"每帧", "每次发射", "每路"};
     const bool sidecar = f.file_role == 2;
     std::printf("文件标识  %s\n类型      %s\n", uuid_text(f.file_uuid).c_str(), sidecar ? "旁路（派生图）" : "采集主文件");
-    if (sidecar) std::printf("主文件    %s\n", uuid_text(f.source_file_uuid).c_str());
+    if (sidecar) std::printf("主文件    %s%s\n", uuid_text(f.source_file_uuid).c_str(), f.binds_source_content ? "" : "（只按标识配对，没有绑定内容）");
     std::printf("状态      %s", lifecycle[f.lifecycle]);
     if (f.lifecycle == 2) std::printf("，错误码 %d", f.failure_code);
     std::printf("\n提交序号  %llu\n已提交    %llu 字节\n内容指纹  %016llx\n", static_cast<unsigned long long>(f.commit_seq),
@@ -154,7 +154,7 @@ int main(int argc, char **argv) {
         const long code = std::strtol(rest[1].c_str(), &end, 10);
         if (rest[1].empty() || *end || code < INT32_MIN || code > INT32_MAX) return usage();
         if (uss_status s = uss_core_repair_seal(path, int32_t(code))) return error("无法补封存", s);
-        std::puts("已按失败封存。");
+        std::puts("已封存，头部已落盘。");
         return 0;
     }
     return usage();

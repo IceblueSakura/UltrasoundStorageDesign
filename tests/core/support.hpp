@@ -79,8 +79,13 @@ template <class F> uss_status status_of(F &&f) {
         return USS_OK;
     } catch (const Error &e) {
         return e.status;
+    } catch (const std::bad_alloc &) {
+        return USS_ERR_OUT_OF_MEMORY;
     }
 }
+
+// 让其后第 n 次（从 0 起）operator new 失败一次；负数表示不再注入。定义在 allocation.cpp。
+extern long long fail_allocation_after;
 
 inline std::string replaced(std::string s, const std::string &from, const std::string &to) {
     const auto at = s.find(from);

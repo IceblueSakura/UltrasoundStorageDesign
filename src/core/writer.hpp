@@ -5,7 +5,11 @@
 #include "directory.hpp"
 #include "raster.hpp"
 
+#include <memory>
+
 namespace uss {
+
+class Reader;
 
 struct ScanOptions {
     std::string_view public_json, pattern_json;
@@ -20,6 +24,7 @@ public:
     Writer(const std::string &path, std::string_view container_meta, Uuid uuid);
     // 旁路：来源的身份直接从主文件读取。新建或封存旁路时主文件已封存，就另绑定其内容指纹。
     Writer(const std::string &path, const std::string &source_path, std::string_view container_meta, Uuid uuid);
+    ~Writer();
 
     u32 add_region(std::string_view json);
     u32 add_scan_group(std::string_view json);
@@ -62,8 +67,8 @@ private:
     void finish_scan(u8 storage_state, u8 end_status, i32 reason);
 
     void create(const std::string &path, std::string_view container_meta, Uuid uuid);
-    void bind_source_content(const Slot &source);
-    u32 add_definition(u16 type, u16 kind, u32 index, std::string_view json);
+    void bind_source_content();
+    u32 add_definition(u16 type, u16 kind, std::string_view json, const std::string &id, std::unordered_set<std::string> &ids, u32 &count);
     bool sidecar() const { return slot_.file_role == 2; }
     LeafEntry append_record(u16 type, u16 flags, Bytes &record, u64 align);
     void commit();
@@ -78,8 +83,8 @@ private:
     Root root_;
     DirectoryBuilder directory_;
     Catalog catalog_;
-    std::vector<std::string> raster_ids_;
-    std::string source_path_;
+    std::unordered_set<std::string> raster_ids_;
+    std::unique_ptr<Reader> source_; // 仅旁路：主文件
     std::optional<ActiveScan> scan_;
     bool dirty_ = false;                // 存在尚未提交的变化
     bool has_content_ = false;          // 文件里有已提交的帧或派生图

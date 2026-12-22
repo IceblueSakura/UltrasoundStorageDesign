@@ -212,6 +212,20 @@ TEST_SUITE("roundtrip") {
         CHECK(in.matches(r, 0, 40));
     }
 
+    TEST_CASE("写满后头段会超限的分块参数：开始 Scan 时就拒绝") {
+        TempFile path;
+        const Sample s = single_element("S1", {{"i8", 2000, 1}});
+        Writer w(path.str(), "", {});
+        ScanOptions o = options(s);
+        o.stream_tile = 1, o.subchunk_bytes = 1, o.shard_bytes = 16u << 20; // 8388 帧 × 2000 块 × 32 字节
+        CHECK(status_of([&] { w.begin_scan(o); }) == USS_ERR_OUT_OF_RANGE);
+        uss_writer_progress p{};
+        w.progress(p);
+        CHECK(p.state == USS_WRITER_IDLE);
+        o.shard_bytes = 1u << 20;
+        CHECK(w.begin_scan(o) == 0);
+    }
+
     TEST_CASE("读取失败时目标缓冲不变，超出预算须明说") {
         TempFile path;
         const Sample s = single_element("S1", {{"i16", 1, 256}});
@@ -298,6 +312,36 @@ TEST_SUITE("live") {
         CHECK(r.slot().lifecycle == kSealedWithFailure);
         CHECK(r.slot().failure_code == -77);
         CHECK(in.matches(r, 0, 10));
-        CHECK(status_of([&] { repair_seal(path.str(), -1); }) == USS_ERR_INVALID_STATE);
+        const Bytes sealed = read_all(path.str());
+        repair_seal(path.str(), -1); // 已封存：可以重复调用，什么也不变
+        CHECK(read_all(path.str()) == sealed);
+    }
+
+    TEST_CASE("封存后备用槽损坏，补封存把它补齐") {
+        TempFile path;
+        const Sample s = single_element("S1", {{"i16", 1, 64}});
+        {
+            Writer w(path.str(), "", {});
+            w.begin_scan(options(s));
+            Input::make(s, 10, 9).append_to(w, 0, 10);
+            w.complete_scan(USS_END_NORMAL, 0);
+            w.seal();
+        }
+        const Bytes sealed = read_all(path.str());
+        for (std::size_t slot : {0, 1}) {
+            Bytes damaged = sealed;
+            std::fill_n(damaged.begin() + std::ptrdiff_t(slot * kSlotSize), 100, u8(0));
+            write_all(path.str(), damaged);
+            CHECK(!Reader(path.str(), USS_OPEN_SEALED_ONLY).other_slot());
+            repair_seal(path.str(), -1);
+            const Reader r(path.str(), USS_OPEN_SEALED_ONLY);
+            REQUIRE(r.other_slot());
+            CHECK(r.slot().lifecycle == kSealed);
+            CHECK(r.slot().failure_code == 0);
+            CHECK(r.slot().commit_seq == r.root().root_seq + 2);
+            const Report report = verify_file(path.str(), USS_OPEN_SEALED_ONLY, false);
+            CHECK(report.passed);
+            CHECK(report.json.find("\"warnings\": []") != std::string::npos);
+        }
     }
 }

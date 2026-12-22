@@ -35,14 +35,39 @@ public:
         if (!n.present()) n.bad("缺少必填项");
         return n;
     }
-    std::vector<Node> items() const {
+    // 数组逐项访问，不展开成列表：元素个数来自文件，可能有数千万个。
+    class Items {
+    public:
+        class iterator {
+        public:
+            iterator(const Items *of, yyjson_val *v, std::size_t i) : of_(of), v_(v), i_(i) {}
+            Node operator*() const { return Node(v_, of_->path_ + "[" + std::to_string(i_) + "]", of_->err_); }
+            iterator &operator++() {
+                ++i_;
+                v_ = unsafe_yyjson_get_next(v_);
+                return *this;
+            }
+            bool operator!=(const iterator &o) const { return i_ != o.i_; }
+
+        private:
+            const Items *of_;
+            yyjson_val *v_;
+            std::size_t i_;
+        };
+        Items(yyjson_val *array, std::string path, uss_status err) : array_(array), path_(std::move(path)), err_(err) {}
+        std::size_t size() const { return yyjson_arr_size(array_); }
+        bool empty() const { return size() == 0; }
+        iterator begin() const { return {this, yyjson_arr_get_first(array_), 0}; }
+        iterator end() const { return {this, nullptr, size()}; }
+
+    private:
+        yyjson_val *array_;
+        std::string path_;
+        uss_status err_;
+    };
+    Items items() const {
         if (!yyjson_is_arr(v_)) bad("应为数组");
-        std::vector<Node> out;
-        out.reserve(yyjson_arr_size(v_));
-        std::size_t i, n;
-        yyjson_val *x;
-        yyjson_arr_foreach(v_, i, n, x) out.emplace_back(x, path_ + "[" + std::to_string(i) + "]", err_);
-        return out;
+        return Items(v_, path_, err_);
     }
     bool is_object() const { return yyjson_is_obj(v_); }
     std::string str() const {
@@ -105,6 +130,7 @@ Doc parse(std::string_view json, uss_status err, const char *what) {
     if (json.size() > (64ull << 20)) fail(err, std::string(what) + "：JSON 超过 64 MiB");
     yyjson_read_err e;
     Doc d(yyjson_read_opts(const_cast<char *>(json.data()), json.size(), YYJSON_READ_NOFLAG, nullptr, &e), yyjson_doc_free);
+    if (!d && e.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION) throw std::bad_alloc(); // 不说明内容有误
     if (!d) fail(err, std::string(what) + "：JSON 第 " + std::to_string(e.pos) + " 字节处有误，" + e.msg);
     yyjson_val *root = yyjson_doc_get_root(d.get());
     if (!yyjson_is_obj(root)) fail(err, std::string(what) + "：JSON 顶层应为对象");
@@ -141,6 +167,9 @@ void check_signal(const Node &s, GroupDef &g) {
     s.req("amplitude_unit").str();
     if (auto c = s.opt("compression_mode"); c.present() && c.one_of({"none", "decimation", "peak_hold", "min_max"}) == 3 && g.samples % 2)
         s.req("sample_count").bad("min_max 的样本数应为偶数");
+    const Node mode = s.opt("compression_mode"), rate = s.opt("adc_sample_rate_hz");
+    if (mode.present() && mode.str() != "none") s.req("adc_sample_rate_hz");
+    if (rate.present() && rate.number() <= 0) rate.bad("应大于 0");
     auto lo = s.opt("saturation_min_val"), hi = s.opt("saturation_max_val");
     double a = lo.present() ? lo.number() : -INFINITY, b = hi.present() ? hi.number() : INFINITY;
     if (a > b) s.bad("触限下限大于上限");
@@ -181,7 +210,7 @@ void check_position(const Node &p, const ScanDef &d, const std::unordered_map<st
     if (kind == 0) {
         auto axes = p.req("axes").items();
         if (axes.empty()) p.req("axes").bad("至少要有一个轴");
-        for (auto &a : axes) {
+        for (const Node &a : axes) {
             const auto &c = column(a.req("column"));
             if (dtype_is_float(c.dtype) || c.components != 1) a.req("column").bad("编码器计数应为单分量整数列");
             if (a.req("counts_per_unit").number() == 0) a.req("counts_per_unit").bad("不能为 0");
@@ -204,7 +233,7 @@ void check_position(const Node &p, const ScanDef &d, const std::unordered_map<st
 
 std::unordered_set<std::string> collect_ids(const Node &array, const char *key) {
     std::unordered_set<std::string> ids;
-    for (auto &x : array.items()) {
+    for (const Node &x : array.items()) {
         Node n = x.req(key);
         if (!ids.insert(n.str()).second) n.bad("标识重复");
     }
@@ -217,12 +246,13 @@ void check_reference(const std::unordered_set<std::string> &ids, const Node &n) 
 
 // 专属定义的数组须与公共定义逐项对应。
 void check_streams(const Node &streams, const ScanDef &d, auto &&each) {
-    auto groups = streams.items();
+    const auto groups = streams.items();
     if (groups.size() != d.groups.size()) streams.bad("组数与公共定义不一致");
-    for (std::size_t g = 0; g < groups.size(); ++g) {
-        auto list = groups[g].items();
-        if (list.size() != d.groups[g].streams) groups[g].bad("流数与公共定义不一致");
-        for (auto &s : list) each(s);
+    std::size_t g = 0;
+    for (const Node &group : groups) {
+        const auto list = group.items();
+        if (list.size() != d.groups[g++].streams) group.bad("流数与公共定义不一致");
+        for (const Node &s : list) each(s);
     }
 }
 
@@ -230,7 +260,7 @@ void check_single_element(const Node &p, const ScanDef &d) {
     auto probes = collect_ids(p.req("probes"), "probe_id");
     auto events = p.req("events").items();
     if (events.size() != d.events) p.req("events").bad("事件数与公共定义不一致");
-    for (auto &e : events) {
+    for (const Node &e : events) {
         check_reference(probes, e.req("tx_probe_id"));
         e.req("tx_channel_id").integer(0, UINT32_MAX);
     }
@@ -244,13 +274,13 @@ void check_single_element(const Node &p, const ScanDef &d) {
 void check_phased_array(const Node &p, const ScanDef &d) {
     std::unordered_map<std::string, u32> elements;
     collect_ids(p.req("array_probes"), "probe_id");
-    for (auto &a : p.req("array_probes").items()) {
+    for (const Node &a : p.req("array_probes").items()) {
         elements[a.req("probe_id").str()] = a.req("element_count").integer(1, 65535);
         a.req("topology").one_of({"linear_1d", "matrix_2d", "annular", "custom"});
         a.req("origin_convention").one_of({"element_0_center", "array_center"});
     }
     auto laws = collect_ids(p.req("focal_laws"), "law_id");
-    for (auto &l : p.req("focal_laws").items()) {
+    for (const Node &l : p.req("focal_laws").items()) {
         for (const char *side : {"tx", "rx"}) {
             std::string s(side);
             Node probe = l.req((s + "_probe_id").c_str());
@@ -261,15 +291,15 @@ void check_phased_array(const Node &p, const ScanDef &d) {
             if (es.empty()) en.bad("至少要有一个阵元");
             if (es.size() != ds.size()) dn.bad("延迟个数应与阵元个数相同");
             std::unordered_set<u32> used;
-            for (auto &e : es)
+            for (const Node &e : es)
                 if (!used.insert(e.integer(0, it->second - 1)).second) e.bad("阵元重复");
-            for (auto &x : ds)
+            for (const Node &x : ds)
                 if (x.number() < 0) x.bad("延迟不能为负");
         }
     }
     auto events = p.req("events").items();
     if (events.size() != d.events) p.req("events").bad("事件数与公共定义不一致");
-    for (auto &e : events) check_reference(laws, e.req("tx_focal_law_id"));
+    for (const Node &e : events) check_reference(laws, e.req("tx_focal_law_id"));
     check_streams(p.req("streams"), d, [&](const Node &s) { check_reference(laws, s.req("rx_focal_law_id")); });
 }
 
@@ -313,7 +343,7 @@ ScanDef parse_public_definition(std::string_view public_json, uss_status err) {
     auto events = r.req("events").items();
     if (events.empty() || events.size() > 65535) r.req("events").bad("应有 1～65535 次发射");
     collect_ids(r.req("events"), "id");
-    for (auto &e : events)
+    for (const Node &e : events)
         if (auto t = e.opt("time_offset_ns"); t.present()) t.number();
     d.events = u32(events.size());
 
@@ -321,7 +351,7 @@ ScanDef parse_public_definition(std::string_view public_json, uss_status err) {
     if (groups.empty() || groups.size() > 65535) r.req("groups").bad("应有 1～65535 个流组");
     u64 streams = 0;
     std::unordered_set<std::string> stream_ids;
-    for (auto &gn : groups) {
+    for (const Node &gn : groups) {
         GroupDef g;
         g.name = gn.req("name").str();
         check_signal(gn.req("signal"), g);
@@ -333,7 +363,7 @@ ScanDef parse_public_definition(std::string_view public_json, uss_status err) {
         } else {
             auto list = sn.items();
             if (list.empty() || list.size() > 65535) sn.bad("应有 1～65535 路");
-            for (auto &s : list) {
+            for (const Node &s : list) {
                 if (!stream_ids.insert(s.req("id").str()).second) s.req("id").bad("标识重复");
                 g.stream_event.push_back(s.req("event").integer(0, d.events - 1));
                 if (auto t = s.opt("start_delay_ns"); t.present()) t.number();
@@ -350,9 +380,9 @@ ScanDef parse_public_definition(std::string_view public_json, uss_status err) {
     d.total_streams = u32(streams);
 
     if (auto refs = r.opt("region_refs"); refs.present())
-        for (auto &x : refs.items()) d.region_refs.push_back(x.str());
+        for (const Node &x : refs.items()) d.region_refs.push_back(x.str());
     if (auto ts = r.opt("reinspection_targets"); ts.present())
-        for (auto &t : ts.items()) {
+        for (const Node &t : ts.items()) {
             ScanDef::Target target{t.req("target_scan_id").str(), std::nullopt};
             t.req("reason").str();
             const Node index = t.opt("target_scan_index"), file = t.opt("target_file_uuid");
@@ -364,9 +394,9 @@ ScanDef parse_public_definition(std::string_view public_json, uss_status err) {
 
     std::unordered_map<std::string, u32> by_name;
     std::unordered_set<std::string> used_roles;
-    auto columns = r.opt("columns").present() ? r.opt("columns").items() : std::vector<Node>{};
-    if (columns.size() > 65535) r.opt("columns").bad("列过多");
-    for (auto &cn : columns) {
+    const Node column_list = r.opt("columns");
+    if (column_list.present() && column_list.items().size() > 65535) column_list.bad("列过多");
+    auto add_column = [&](const Node &cn) {
         ColumnDef c;
         c.name = cn.req("name").str();
         if (c.name.size() > 63) cn.req("name").bad("不能超过 63 字节");
@@ -387,7 +417,9 @@ ScanDef parse_public_definition(std::string_view public_json, uss_status err) {
         if (c.role == "cell") d.cell_role_column = u32(d.columns.size());
         if (!by_name.emplace(c.name, u32(d.columns.size())).second) cn.req("name").bad("列名重复");
         d.columns.push_back(std::move(c));
-    }
+    };
+    if (column_list.present())
+        for (const Node &cn : column_list.items()) add_column(cn);
     if (auto p = r.opt("position"); p.present()) check_position(p, d, by_name);
     if (auto c = r.opt("cell"); c.present()) {
         auto it = by_name.find(c.req("column").str());
@@ -395,9 +427,9 @@ ScanDef parse_public_definition(std::string_view public_json, uss_status err) {
         const auto names = c.req("axis_names").items(), origin = c.req("origin").items(), step = c.req("step").items();
         const u32 n = d.columns[it->second].components;
         if (names.size() != n || origin.size() != n || step.size() != n) c.bad("axis_names、origin、step 的长度应等于该列的分量数");
-        for (auto &x : names) x.str();
-        for (auto &x : origin) x.number();
-        for (auto &x : step)
+        for (const Node &x : names) x.str();
+        for (const Node &x : origin) x.number();
+        for (const Node &x : step)
             if (x.number() == 0) x.bad("不能为 0");
     }
     if (auto z = r.opt("zone_stats"); z.present()) {
@@ -436,8 +468,11 @@ RegionDef parse_region_definition(std::string_view json, uss_status err) {
         b.req("unit").str();
         auto lo = b.req("min").items(), hi = b.req("max").items();
         if (lo.empty() || lo.size() > 3 || lo.size() != hi.size()) b.bad("min 与 max 应等长，1～3 个分量");
-        for (std::size_t i = 0; i < lo.size(); ++i)
-            if (lo[i].number() > hi[i].number()) b.bad("下限大于上限");
+        auto h = hi.begin();
+        for (const Node &l : lo) {
+            if (l.number() > (*h).number()) b.bad("下限大于上限");
+            ++h;
+        }
     }
     return d;
 }
@@ -450,9 +485,9 @@ ScanGroupDef parse_scan_group_definition(std::string_view json, uss_status err) 
     d.id = r.req("group_id").str();
     r.req("role").one_of({"stitched_composite", "reinspection_set", "multi_pass_set", "custom"});
     if (auto refs = r.opt("region_refs"); refs.present())
-        for (auto &x : refs.items()) d.region_refs.push_back(x.str());
+        for (const Node &x : refs.items()) d.region_refs.push_back(x.str());
     std::unordered_set<u32> seen;
-    for (auto &m : r.req("members").items()) {
+    for (const Node &m : r.req("members").items()) {
         const u32 i = m.req("scan_index").integer(0, UINT32_MAX);
         if (!seen.insert(i).second) m.bad("成员重复");
         d.members.emplace_back(i, m.req("scan_id").str());
@@ -465,34 +500,43 @@ namespace {
 void need(bool ok, uss_status err, const std::string &message) {
     if (!ok) fail(err, message);
 }
-bool contains(const std::vector<std::string> &v, const std::string &x) { return std::find(v.begin(), v.end(), x) != v.end(); }
 } // namespace
 
 void Catalog::check(const RegionDef &r, uss_status err) const {
     need(r.index == regions.size(), err, "区域序号应为 " + std::to_string(regions.size()));
-    need(!contains(regions, r.id), err, "区域标识 " + r.id + " 重复");
+    need(!regions.count(r.id), err, "区域标识 " + r.id + " 重复");
 }
 
 void Catalog::check(const ScanGroupDef &g, uss_status err) const {
     need(g.index == groups.size(), err, "拼接组序号应为 " + std::to_string(groups.size()));
-    need(!contains(groups, g.id), err, "拼接组标识 " + g.id + " 重复");
-    for (auto &x : g.region_refs) need(contains(regions, x), err, "拼接组 " + g.id + " 引用了未声明的区域 " + x);
+    need(!groups.count(g.id), err, "拼接组标识 " + g.id + " 重复");
+    for (auto &x : g.region_refs) need(regions.count(x), err, "拼接组 " + g.id + " 引用了未声明的区域 " + x);
     for (auto &[i, id] : g.members)
         need(i < scans.size() && scans[i].completed && scans[i].id == id, err, "拼接组 " + g.id + " 的成员应为已完成的 Scan，且序号与标识相符");
 }
 
 void Catalog::check(const ScanDef &d, u32 index, uss_status err) const {
-    for (std::size_t i = 0; i < scans.size() && i < index; ++i) need(scans[i].id != d.scan_id, err, "scan_id " + d.scan_id + " 与文件内已有的 Scan 重复");
-    for (auto &x : d.region_refs) need(contains(regions, x), err, "Scan " + d.scan_id + " 引用了未声明的区域 " + x);
+    const auto same = first_scan.find(d.scan_id);
+    need(same == first_scan.end() || same->second >= index, err, "scan_id " + d.scan_id + " 与文件内已有的 Scan 重复");
+    for (auto &x : d.region_refs) need(regions.count(x), err, "Scan " + d.scan_id + " 引用了未声明的区域 " + x);
     for (auto &t : d.targets)
         need(!t.scan_index || (*t.scan_index < index && scans[*t.scan_index].id == t.scan_id), err, "Scan " + d.scan_id + " 的复检目标应为更早的 Scan，且序号与标识相符");
 }
 
-std::optional<u32> RasterDef::companion(u32 value_plane, std::string_view role) const {
-    for (u32 i = 0; i < planes.size(); ++i)
-        if (planes[i].role == role && (!planes[i].of || *planes[i].of == value_plane)) return i;
-    return std::nullopt;
+void Catalog::add_scan(const std::string &id, bool completed) {
+    first_scan.emplace(id, u32(scans.size()));
+    scans.push_back({id, completed});
 }
+
+namespace {
+constexpr std::array<std::string_view, PlaneDef::kCompanions> kCompanionRoles{"status", "source_frame", "source_stream", "source_scan", "source_flags"};
+std::optional<std::size_t> companion_role(std::string_view role) {
+    const auto it = std::find(kCompanionRoles.begin(), kCompanionRoles.end(), role);
+    return it == kCompanionRoles.end() ? std::nullopt : std::optional(std::size_t(it - kCompanionRoles.begin()));
+}
+} // namespace
+
+std::optional<u32> RasterDef::companion(u32 value_plane, std::string_view role) const { return planes[value_plane].companions[companion_role(role).value()]; }
 
 RasterDef parse_raster_definition(std::string_view json, uss_status err) {
     Doc doc = parse(json, err, "派生图定义");
@@ -500,7 +544,7 @@ RasterDef parse_raster_definition(std::string_view json, uss_status err) {
     RasterDef d;
     d.id = r.req("raster_id").str();
     std::unordered_set<u32> seen;
-    for (auto &s : r.req("source_scans").items()) {
+    for (const Node &s : r.req("source_scans").items()) {
         const u32 i = s.req("scan_index").integer(0, UINT32_MAX);
         if (!seen.insert(i).second) s.bad("来源重复");
         d.sources.emplace_back(i, s.req("scan_id").str());
@@ -529,7 +573,7 @@ RasterDef parse_raster_definition(std::string_view json, uss_status err) {
     constexpr u64 kMaxTiles = kMaxHead / 32;
     if (planes.empty() || planes.size() > kMaxTiles || u64(d.tile_rows()) * d.tile_cols() > kMaxTiles / planes.size()) r.req("planes").bad("至少一个平面，且瓦片总数不能使头段超过 256 MiB");
     std::unordered_map<std::string, u32> by_name;
-    for (auto &pn : planes) {
+    for (const Node &pn : planes) {
         PlaneDef p;
         p.name = pn.req("name").str();
         if (p.name.size() > 63) pn.req("name").bad("不能超过 63 字节");
@@ -552,26 +596,34 @@ RasterDef parse_raster_definition(std::string_view json, uss_status err) {
         if (!by_name.emplace(p.name, u32(d.planes.size())).second) pn.req("name").bad("平面名重复");
         d.planes.push_back(std::move(p));
     }
-    std::set<std::pair<std::string, i64>> used;
-    for (std::size_t i = 0; i < planes.size(); ++i) {
+    std::set<std::pair<std::string_view, i64>> used;
+    std::array<std::optional<u32>, PlaneDef::kCompanions> shared; // 没有写 of 的状态与来源平面，适用于全部数值平面
+    u32 at = 0;
+    for (const Node &pn : planes) {
+        const u32 i = at++;
         PlaneDef &p = d.planes[i];
-        if (auto of = planes[i].opt("of"); of.present()) {
+        if (auto of = pn.opt("of"); of.present()) {
             auto it = by_name.find(of.str());
             if (p.role == "value" || p.role == "coord" || it == by_name.end() || d.planes[it->second].role != "value") of.bad("应由状态或来源平面引用一个数值平面");
             p.of = it->second;
         }
-        if (p.role != "value" && !used.emplace(p.role, p.of ? i64(*p.of) : -1).second) planes[i].bad("同一角色与 of 重复");
+        if (p.role != "value" && !used.emplace(p.role, p.of ? i64(*p.of) : -1).second) pn.bad("同一角色与 of 重复");
+        if (const auto role = companion_role(p.role)) (p.of ? d.planes[*p.of].companions[*role] : shared[*role]) = i;
     }
     u32 values = 0;
-    for (u32 v = 0; v < d.planes.size(); ++v) {
-        if (d.planes[v].role != "value") continue;
+    at = 0;
+    for (const Node &pn : planes) {
+        const u32 v = at++;
+        PlaneDef &p = d.planes[v];
+        if (p.role != "value") continue;
         ++values;
-        for (const char *role : {"status", "source_frame", "source_stream", "source_scan", "source_flags"}) {
-            const u32 n = u32(used.count({role, -1}) + used.count({role, i64(v)}));
-            if (n > 1 || (n == 0 && std::string_view(role) == "status")) planes[v].bad(std::string("应恰好对应一个 status 平面，来源平面至多各一个；不符的角色为 ") + role);
+        for (std::size_t k = 0; k < p.companions.size(); ++k) {
+            if ((p.companions[k] && shared[k]) || (k == 0 && !p.companions[k] && !shared[k]))
+                pn.bad("应恰好对应一个 status 平面，来源平面至多各一个；不符的角色为 " + std::string(kCompanionRoles[k]));
+            if (shared[k]) p.companions[k] = shared[k];
         }
         if (d.sources.size() > 1 && (d.companion(v, "source_frame") || d.companion(v, "source_stream")) && !d.companion(v, "source_scan"))
-            planes[v].bad("有多个来源 Scan 时须给出 source_scan 平面");
+            pn.bad("有多个来源 Scan 时须给出 source_scan 平面");
     }
     if (!values) r.req("planes").bad("至少要有一个数值平面");
     if (used.count({"coord", -1}) != (points ? 1u : 0u)) r.req("planes").bad("points 必须恰有一个坐标平面");

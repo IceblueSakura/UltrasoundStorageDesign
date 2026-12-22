@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <unordered_set>
 
 namespace uss {
 namespace {
@@ -117,13 +118,16 @@ std::string hex(const Uuid &u) {
     return s;
 }
 
-void check_counts(Reader &r) {
+// 核对目录全树与各项计数，以及目录引用的对象和页两两不重叠：一段内容只能属于一个对象。
+void check_counts(Reader &r, u64 meta_len) {
     u64 scans = 0, completed = 0, rasters = 0, regions = 0, groups = 0;
+    std::vector<std::pair<u64, u64>> records; // 起止位置
     auto ordinal = [](const Key &k, u64 expected) {
         if (k.group || k.scan || k.ordinal != expected) fail(USS_ERR_CORRUPT_DIRECTORY, "目录条目的序号不连续");
     };
     r.directory().check_all([&](const LeafEntry &e) {
         const Key &k = e.key;
+        records.emplace_back(e.object_offset, e.object_offset + kEnvelopeSize + e.payload_len);
         switch (k.kind) {
         case kEntryRegion: ordinal(k, regions++); break;
         case kEntryScanGroup: ordinal(k, groups++); break;
@@ -139,10 +143,14 @@ void check_counts(Reader &r) {
         case kEntryRaster: ordinal(k, rasters++); break;
         default: fail(USS_ERR_CORRUPT_DIRECTORY, "目录含有未知种类的条目 " + std::to_string(k.kind));
         }
-    });
+    }, [&](u64 page) { records.emplace_back(page, page + kPageSize); });
     const Root &o = r.root();
     if (scans != o.n_scans || completed != o.n_scans_completed || rasters != o.n_rasters || regions != o.n_regions || groups != o.n_scan_groups)
         fail(USS_ERR_CORRUPT_DIRECTORY, "目录条目数与目录根的计数不一致");
+    records.emplace_back(r.root().container_meta_offset, r.root().container_meta_offset + kEnvelopeSize + meta_len);
+    std::sort(records.begin(), records.end());
+    for (std::size_t i = 1; i < records.size(); ++i)
+        if (records[i].first < records[i - 1].second) fail(USS_ERR_CORRUPT_DIRECTORY, "偏移 " + std::to_string(records[i].first) + " 处与前面的对象重叠");
     if (r.slot().file_role == 1 ? rasters != 0 : scans + regions + groups != 0) fail(USS_ERR_CORRUPT_DIRECTORY, "目录内容与文件角色不符");
 }
 
@@ -166,21 +174,21 @@ void check_slots(Reader &r) {
 // 核对区域、拼接组与 Scan 之间的引用，以及每个数据块都属于已声明的流组或列。
 void check_references(Reader &r) {
     Catalog all;
-    for (u32 i = 0; i < r.root().n_scans; ++i) all.scans.push_back({r.scan(i).def.scan_id, r.scan_detail(i).storage_state == kScanCompleted});
+    for (u32 i = 0; i < r.root().n_scans; ++i) all.add_scan(r.scan(i).def.scan_id, r.scan_detail(i).storage_state == kScanCompleted);
     for (u32 i = 0; i < r.root().n_regions; ++i) {
         const RegionDef d = parse_region_definition(r.definition(kEntryRegion, i), USS_ERR_CORRUPT_DATA);
         all.check(d, USS_ERR_CORRUPT_DATA);
-        all.regions.push_back(d.id);
+        all.regions.insert(d.id);
     }
     for (u32 i = 0; i < r.root().n_scan_groups; ++i) {
         const ScanGroupDef d = parse_scan_group_definition(r.definition(kEntryScanGroup, i), USS_ERR_CORRUPT_DATA);
         all.check(d, USS_ERR_CORRUPT_DATA);
-        all.groups.push_back(d.id);
+        all.groups.insert(d.id);
     }
     for (u32 i = 0; i < r.root().n_scans; ++i) all.check(r.scan(i).def, i, USS_ERR_CORRUPT_DATA);
-    std::unordered_map<std::string, u32> ids;
+    std::unordered_set<std::string> ids;
     for (u32 i = 0; i < r.root().n_rasters; ++i)
-        if (!ids.emplace(r.raster(i).head.def.id, i).second) fail(USS_ERR_CORRUPT_DATA, "raster_id 重复");
+        if (!ids.insert(r.raster(i)->head.def.id).second) fail(USS_ERR_CORRUPT_DATA, "raster_id 重复");
     r.directory().visit({kEntryShard, 0, 0, 0}, {kEntryZone, UINT16_MAX, UINT32_MAX, UINT64_MAX}, [&](const LeafEntry &e) {
         const ScanDef &def = r.scan(e.key.scan).def;
         if (e.key.kind == kEntryShard ? e.key.group >= def.groups.size() : def.columns.empty()) fail(USS_ERR_CORRUPT_DIRECTORY, "有数据块不属于任何已声明的流组或列");
@@ -188,8 +196,7 @@ void check_references(Reader &r) {
     });
 }
 
-void check_raster(Reader &r, u32 index) {
-    const Reader::RasterView &v = r.raster(index);
+void check_raster(Reader &r, const Reader::RasterView &v) {
     const RasterDef &d = v.head.def;
     const u64 per_plane = u64(d.tile_rows()) * d.tile_cols();
     for (u64 i = 0; i < d.tile_count(); ++i) {
@@ -208,8 +215,7 @@ void check_raster(Reader &r, u32 index) {
 
 void check_structure(Reader &r) {
     check_slots(r);
-    r.container_meta();
-    check_counts(r);
+    check_counts(r, r.container_meta().size());
     check_references(r);
     for (u32 i = 0; i < r.root().n_scans; ++i) {
         const ScanDef &def = r.scan(i).def;
@@ -229,9 +235,12 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
     yyjson_mut_val *top = yyjson_mut_obj(d), *errors = yyjson_mut_arr(d), *warnings = yyjson_mut_arr(d), *scans = yyjson_mut_arr(d);
     yyjson_mut_doc_set_root(d, top);
     bool passed = true;
+    // 目录损坏时，声明的对象可能成千上万而一个也读不出来；错误到此数为止，报告的大小和耗时就不随声明增长。
+    constexpr int kMaxErrors = 1000;
+    int problems = 0;
     auto report = [&](const Problem &p) {
         passed = false;
-        yyjson_mut_arr_append(errors, j.problem(p));
+        if (++problems <= kMaxErrors) yyjson_mut_arr_append(errors, j.problem(p));
     };
     // 封存写两个槽；写入中的文件掉电后另一个槽残缺属正常情形，因此只提示。
     const auto &other = r.other_slot();
@@ -240,11 +249,12 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
     else if (s.lifecycle == kLive && s.commit_seq > 1 && !other)
         yyjson_mut_arr_add_str(d, warnings, "另一个头部槽不可用；文件可能在更新头部时中断，也可能是头部损坏");
     if (auto p = attempt("header", [&] { check_slots(r); })) report(*p);
-    if (auto p = attempt("container_meta", [&] { r.container_meta(); })) report(*p);
-    if (auto p = attempt("directory", [&] { check_counts(r); })) report(*p);
-    if (auto p = attempt("references", [&] { check_references(r); })) report(*p);
+    u64 meta_len = 0;
+    if (auto p = attempt("container_meta", [&] { meta_len = r.container_meta().size(); })) report(*p);
+    if (auto p = attempt("directory", [&] { check_counts(r, meta_len); })) report(*p);
+    else if (auto q = attempt("references", [&] { check_references(r); })) report(*q);
 
-    for (u32 i = 0; i < r.root().n_scans; ++i) {
+    for (u32 i = 0; i < r.root().n_scans && problems < kMaxErrors; ++i) {
         const std::string where = "scan[" + std::to_string(i) + "]";
         yyjson_mut_val *o = yyjson_mut_arr_add_obj(d, scans);
         yyjson_mut_obj_add_uint(d, o, "scan_index", i);
@@ -298,17 +308,22 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
     }
 
     yyjson_mut_val *rasters = yyjson_mut_arr(d);
-    for (u32 i = 0; i < r.root().n_rasters; ++i) {
+    std::unordered_set<u64> seen;
+    for (u32 i = 0; i < r.root().n_rasters && problems < kMaxErrors; ++i) {
         yyjson_mut_val *o = yyjson_mut_arr_add_obj(d, rasters);
         yyjson_mut_obj_add_uint(d, o, "raster_index", i);
         const auto p = attempt("raster[" + std::to_string(i) + "]", [&] {
-            const std::string &id = r.raster(i).head.def.id;
+            if (!seen.insert(r.raster_entry(i).object_offset).second) fail(USS_ERR_CORRUPT_DIRECTORY, "与前面的派生图指向同一个对象");
+            const Reader::RasterPtr v = r.raster(i);
+            const std::string &id = v->head.def.id;
             yyjson_mut_obj_add_strncpy(d, o, "raster_id", id.data(), id.size());
-            if (!structure_only) check_raster(r, i);
+            if (!structure_only) check_raster(r, *v);
         });
         yyjson_mut_obj_add_bool(d, o, "passed", !p);
         if (p) report(*p);
     }
+
+    if (problems >= kMaxErrors) yyjson_mut_arr_add_str(d, warnings, "错误过多，只列出前 1000 个，其余内容没有继续检查");
 
     static constexpr const char *lifecycles[] = {"live", "sealed", "sealed_with_failure"};
     yyjson_mut_obj_add_bool(d, top, "passed", passed);
@@ -329,24 +344,39 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
 void repair_seal(const std::string &path, i32 failure_code) {
     File f(path, File::Mode::ReadWrite);
     f.lock_writer();
-    // 崩溃前最后写入的槽可能只在系统缓存里；先落盘，再覆盖另一个槽。
-    f.sync();
     Reader r(path, USS_OPEN_RECOVER_READONLY);
-    Slot s = r.slot();
-    if (s.lifecycle != kLive) fail(USS_ERR_INVALID_STATE, "文件已经封存，不需要补封存");
-    check_structure(r);
-    u64 frames = 0;
-    for (u32 i = 0; i < r.root().n_scans; ++i) frames += r.scan_detail(i).n_frames;
-    if (!frames && !r.root().n_rasters) fail(USS_ERR_INVALID_STATE, "文件里没有任何已提交的数据");
-    s.lifecycle = kSealedWithFailure;
-    s.failure_code = failure_code;
-    s.writer_version = writer_version();
-    for (int i = 0; i < 2; ++i) {
-        s.commit_seq += 1;
-        s.committed_utc_ns = utc_now_ns();
+    const Slot chosen = r.slot();
+    auto write = [&](const Slot &s) {
         f.write_all((s.commit_seq - 1) % 2 * kSlotSize, s.encode().data(), kSlotSize);
         f.sync();
+    };
+    if (chosen.lifecycle == kLive) {
+        check_structure(r);
+        bool any = r.root().n_rasters > 0;
+        for (u32 i = 0; i < r.root().n_scans && !any; ++i) any = r.scan_detail(i).n_frames > 0;
+        if (!any) fail(USS_ERR_INVALID_STATE, "文件里没有任何已提交的数据");
+    } else {
+        check_slots(r);
     }
+    // 选中的槽可能只在系统缓存里：同步曾经失败的页会被当作已写好，再同步也不会补写。
+    // 先原样重写它并落盘，再动另一个槽，磁盘上才始终有一个完整的最新提交。
+    write(chosen);
+    Slot s = chosen;
+    if (chosen.lifecycle == kLive) {
+        s.lifecycle = kSealedWithFailure;
+        s.failure_code = failure_code;
+        s.writer_version = writer_version();
+        for (int i = 0; i < 2; ++i) {
+            s.commit_seq += 1;
+            s.committed_utc_ns = utc_now_ns();
+            write(s);
+        }
+        return;
+    }
+    // 已封存：封存状态不变，只补齐备用槽。根的序号加 1、加 2 分别是第一次和第二次封存写入。
+    if (r.other_slot() && r.other_slot()->lifecycle == chosen.lifecycle) s = *r.other_slot();
+    else s.commit_seq = 2 * r.root().root_seq + 3 - chosen.commit_seq;
+    write(s);
 }
 
 } // namespace uss

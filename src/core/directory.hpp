@@ -52,8 +52,8 @@ public:
     std::optional<LeafEntry> find(const Key &q);
     // 依次访问 [lo, hi] 内的条目；返回 false 时停止。
     void visit(const Key &lo, const Key &hi, const std::function<bool(const LeafEntry &)> &fn);
-    // 完整遍历并核对全树：键序、层级、计数。
-    void check_all(const std::function<void(const LeafEntry &)> &fn);
+    // 完整遍历并核对全树：键序、层级、计数。page 依次得到每一页的偏移，可省略。
+    void check_all(const std::function<void(const LeafEntry &)> &fn, const std::function<void(u64)> &page = {});
 
 private:
     struct Page {
@@ -74,7 +74,7 @@ private:
     Place top() const { return {top_, top_offset_, std::nullopt}; }
     Place child(const Place &parent, std::size_t i);
     bool visit_page(const Place &at, const Key &lo, const Key &hi, const std::function<bool(const LeafEntry &)> &fn);
-    void check_page(const Place &at, std::optional<Key> &previous, const std::function<void(const LeafEntry &)> &fn);
+    void check_page(const Place &at, std::optional<Key> &previous, const std::function<void(const LeafEntry &)> &fn, const std::function<void(u64)> &page);
 
     static constexpr std::size_t kCachedPages = 256;
     const File *file_ = nullptr;

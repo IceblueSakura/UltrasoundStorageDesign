@@ -212,7 +212,8 @@ void DirectoryReader::visit(const Key &lo, const Key &hi, const std::function<bo
     if (top_) visit_page(top(), lo, hi, fn);
 }
 
-void DirectoryReader::check_page(const Place &at, std::optional<Key> &previous, const std::function<void(const LeafEntry &)> &fn) {
+void DirectoryReader::check_page(const Place &at, std::optional<Key> &previous, const std::function<void(const LeafEntry &)> &fn, const std::function<void(u64)> &page) {
+    if (page) page(at.offset);
     u64 total = 0;
     for (auto &l : at.page->leaves) {
         if (previous && !(*previous < l.key)) corrupt("的键与前一页重叠", at.offset);
@@ -222,15 +223,15 @@ void DirectoryReader::check_page(const Place &at, std::optional<Key> &previous, 
     }
     for (std::size_t i = 0; i < at.page->children.size(); ++i) {
         const Place next = child(at, i);
-        check_page(next, previous, fn);
+        check_page(next, previous, fn, page);
         total += next.page->entries;
     }
     if (total != at.page->entries) corrupt("的条目计数与下级不符", at.offset);
 }
 
-void DirectoryReader::check_all(const std::function<void(const LeafEntry &)> &fn) {
+void DirectoryReader::check_all(const std::function<void(const LeafEntry &)> &fn, const std::function<void(u64)> &page) {
     std::optional<Key> previous;
-    if (top_) check_page(top(), previous, fn);
+    if (top_) check_page(top(), previous, fn, page);
 }
 
 } // namespace uss

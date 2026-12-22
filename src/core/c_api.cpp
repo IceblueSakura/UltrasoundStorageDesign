@@ -249,6 +249,7 @@ uss_status uss_core_reader_file_info(uss_reader *r, uss_file_info *o) {
         o->completed_scan_count = t.n_scans_completed;
         o->active_scan = t.active_scan;
         o->raster_count = t.n_rasters;
+        o->binds_source_content = (s.optional_features & kBindsSourceRoot) != 0;
     });
 }
 
@@ -319,13 +320,14 @@ uss_status uss_core_reader_json(uss_reader *r, uint32_t kind, uint32_t index, ch
         arg(r && out_len, "参数不能为空");
         const std::string *s = nullptr;
         std::string local;
+        Reader::RasterPtr held;
         switch (kind) {
         case USS_JSON_CONTAINER_META: s = &r->impl.container_meta(); break;
         case USS_JSON_SCAN_PUBLIC: s = &r->impl.scan(index).public_json; break;
         case USS_JSON_SCAN_PATTERN: s = &r->impl.scan(index).pattern_json; break;
         case USS_JSON_REGION: s = &(local = r->impl.definition(kEntryRegion, index)); break;
         case USS_JSON_SCAN_GROUP: s = &(local = r->impl.definition(kEntryScanGroup, index)); break;
-        case USS_JSON_RASTER: s = &r->impl.raster(index).head.json; break;
+        case USS_JSON_RASTER: held = r->impl.raster(index), s = &held->head.json; break;
         default: arg(false, "未知的 JSON 种类");
         }
         *out_len = s->size();
@@ -386,7 +388,8 @@ uss_status uss_core_reader_raster_info(uss_reader *r, uint32_t raster, uss_raste
     return call([&] {
         arg(r, "读者为空");
         sized(o, "输出为空");
-        const RasterDef &d = r->impl.raster(raster).head.def;
+        const Reader::RasterPtr held = r->impl.raster(raster);
+        const RasterDef &d = held->head.def;
         o->plane_count = u32(d.planes.size());
         o->height = d.height;
         o->width = d.width;
@@ -397,16 +400,15 @@ uss_status uss_core_reader_raster_info(uss_reader *r, uint32_t raster, uss_raste
 uss_status uss_core_reader_find_raster(uss_reader *r, const char *id, uint32_t *out) {
     return call([&] {
         arg(r && id && out, "参数不能为空");
-        for (u32 i = 0; i < r->impl.root().n_rasters; ++i)
-            if (r->impl.raster(i).head.def.id == id) return void(*out = i);
-        fail(USS_ERR_NOT_FOUND, "没有这个标识的派生图");
+        *out = r->impl.find_raster(id);
     });
 }
 uss_status uss_core_reader_plane_info(uss_reader *r, uint32_t raster, uint32_t plane, uss_plane_info *o) {
     return call([&] {
         arg(r, "读者为空");
         sized(o, "输出为空");
-        const RasterDef &d = r->impl.raster(raster).head.def;
+        const Reader::RasterPtr held = r->impl.raster(raster);
+        const RasterDef &d = held->head.def;
         require(plane < d.planes.size(), USS_ERR_NOT_FOUND, "没有这个平面");
         const PlaneDef &p = d.planes[plane];
         o->dtype = p.dtype;

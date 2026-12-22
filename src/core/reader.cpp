@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <unordered_set>
 
 namespace uss {
 namespace {
@@ -71,11 +72,36 @@ std::string Reader::definition(u16 kind, u32 index) {
     return {b.begin(), b.end()};
 }
 
-const Reader::RasterView &Reader::raster(u32 index) {
-    if (auto it = rasters_.find(index); it != rasters_.end()) return it->second;
+LeafEntry Reader::raster_entry(u32 index) {
     const auto e = view_.directory.find({kEntryRaster, 0, 0, index});
     if (!e) fail(USS_ERR_NOT_FOUND, "没有第 " + std::to_string(index) + " 张派生图");
-    return rasters_.emplace(index, RasterView{*e, raster_head(*e)}).first->second;
+    return *e;
+}
+
+Reader::RasterPtr Reader::raster(u32 index) {
+    for (auto it = rasters_.begin(); it != rasters_.end(); ++it)
+        if (it->first == index) {
+            rasters_.splice(rasters_.begin(), rasters_, it);
+            return it->second;
+        }
+    const LeafEntry e = raster_entry(index);
+    rasters_.emplace_front(index, std::make_shared<const RasterView>(RasterView{e, raster_head(e)}));
+    u64 total = 0;
+    for (auto it = rasters_.begin(); it != rasters_.end(); ++it)
+        if (total += BlockDetail::decode(it->second->entry.detail).head_len; total > kCachedHeads && it != rasters_.begin()) {
+            rasters_.erase(it, rasters_.end());
+            break;
+        }
+    return rasters_.front().second;
+}
+
+u32 Reader::find_raster(std::string_view id) {
+    std::unordered_set<u64> seen;
+    for (u32 i = 0; i < view_.root.n_rasters; ++i) {
+        if (!seen.insert(raster_entry(i).object_offset).second) fail(USS_ERR_CORRUPT_DIRECTORY, "两张派生图指向同一个对象");
+        if (raster(i)->head.def.id == id) return i;
+    }
+    fail(USS_ERR_NOT_FOUND, "没有这个标识的派生图");
 }
 
 Bytes Reader::read_tile(const LeafEntry &e, const RasterHead &head, u64 i) const {
@@ -89,7 +115,8 @@ Bytes Reader::read_tile(const LeafEntry &e, const RasterHead &head, u64 i) const
 }
 
 void Reader::read_plane(u32 index, u32 plane, u32 row, u32 rows, u32 col, u32 cols, std::span<u8> out) {
-    const RasterView &v = raster(index);
+    const RasterPtr held = raster(index);
+    const RasterView &v = *held;
     const RasterDef &d = v.head.def;
     if (plane >= d.planes.size()) fail(USS_ERR_NOT_FOUND, "没有第 " + std::to_string(plane) + " 个平面");
     if (!in_range(row, rows, d.height) || !in_range(col, cols, d.width)) fail(USS_ERR_OUT_OF_RANGE, "行列范围越界");
@@ -166,15 +193,18 @@ const ScanView &Reader::scan(u32 scan) {
     return scans_.emplace(scan, std::move(v)).first->second;
 }
 
-LeafEntry Reader::block_at(u16 kind, u16 group, u32 scan, u64 frame) {
+LeafEntry Reader::block_at(u16 kind, u16 group, u32 scan, u64 frame, u64 n_frames) {
     auto e = view_.directory.floor({kind, group, scan, frame});
     if (!e || e->key.kind != kind || e->key.group != group || e->key.scan != scan || frame - e->key.ordinal >= BlockDetail::decode(e->detail).frame_count)
         fail(USS_ERR_CORRUPT_DIRECTORY, "目录里找不到第 " + std::to_string(frame) + " 帧的数据块");
+    // 帧号都小于 n_frames 之后，后面的加法就不会回绕。
+    if (BlockDetail::decode(e->detail).frame_count > n_frames - e->key.ordinal) fail(USS_ERR_CORRUPT_DIRECTORY, "数据块超出 Scan 的帧数");
     return *e;
 }
 
 Bytes Reader::read_head(const LeafEntry &e, u16 type, const BlockDetail &d) const {
     if (type != kRaster && d.frame_count == 0) fail(USS_ERR_CORRUPT_DIRECTORY, "数据块的帧数为 0");
+    if (type == kWaveShard && e.object_offset % kShardAlign) fail(USS_ERR_CORRUPT_DIRECTORY, "Shard 的起点没有按 4096 字节对齐");
     if (d.head_len > e.payload_len || d.head_len > kMaxHead) fail(USS_ERR_CORRUPT_DIRECTORY, "数据块头段长度不合法");
     Bytes raw(kEnvelopeSize + d.head_len);
     file_.read_exact(e.object_offset, raw.data(), raw.size());
@@ -261,7 +291,7 @@ void Reader::read_waves(const WaveRequest &q, std::span<u8> out, u32 *valid, u64
 
     Bytes raw;
     for (u64 i = 0; i < q.frame_count;) {
-        const LeafEntry e = block_at(kEntryShard, u16(q.group), q.scan, frame_of(i));
+        const LeafEntry e = block_at(kEntryShard, u16(q.group), q.scan, frame_of(i), n_frames);
         const ShardHead head = shard_head(e, g);
         const u64 base = head.header.frame_start, end = seek(i, base + head.header.frame_count);
         if (dst_valid)
@@ -343,7 +373,7 @@ void Reader::read_column(u32 scan_index, u32 column, u64 start, u64 count, std::
     std::vector<u32> staged_valid(std::size_t(count * words));
     ColumnBlock block;
     for (u64 done = 0; done < count;) {
-        const LeafEntry e = block_at(kEntryZone, 0, scan_index, start + done);
+        const LeafEntry e = block_at(kEntryZone, 0, scan_index, start + done, n_frames);
         const ZoneHead head = zone_head(e, def);
         const u64 from = start + done - head.frame_start, take = std::min<u64>(count - done, head.frame_count - from);
         read_zone_column(e, head, c, column, block);
@@ -372,7 +402,7 @@ void Reader::read_column(u32 scan_index, u32 column, u64 start, u64 count, std::
 
 void Reader::query_cells(u32 scan_index, const i32 lo[3], const i32 hi[3], const std::function<void(u64, u32)> &hit) {
     const ScanDef &def = scan(scan_index).def;
-    scan_detail(scan_index);
+    const u64 n_frames = scan_detail(scan_index).n_frames;
     if (!def.cell_role_column) fail(USS_ERR_NOT_FOUND, "这个 Scan 没有网格坐标列");
     const u32 index = *def.cell_role_column;
     const ColumnDef &c = def.columns[index];
@@ -381,8 +411,11 @@ void Reader::query_cells(u32 scan_index, const i32 lo[3], const i32 hi[3], const
     for (u32 k = 0; k < c.components; ++k)
         if (lo[k] > hi[k]) fail(USS_ERR_INVALID_ARGUMENT, "网格范围的下限大于上限");
     ColumnBlock block;
+    u64 next = 0; // 列区须首尾相接地铺满全部帧，否则结果会缺漏或越界
     view_.directory.visit({kEntryZone, 0, scan_index, 0}, {kEntryZone, 0, scan_index, UINT64_MAX}, [&](const LeafEntry &e) {
         const BlockDetail d = BlockDetail::decode(e.detail);
+        if (e.key.ordinal != next || !d.frame_count || d.frame_count > n_frames - next) fail(USS_ERR_CORRUPT_DIRECTORY, "第 " + std::to_string(next) + " 帧处的列区不连续");
+        next += d.frame_count;
         if (prunable) {
             if (!(d.flags & BlockDetail::kHasCell)) return true; // 整区没有坐标
             for (u32 k = 0; k < c.components; ++k)
@@ -404,6 +437,7 @@ void Reader::query_cells(u32 scan_index, const i32 lo[3], const i32 hi[3], const
             }
         return true;
     });
+    if (next != n_frames) fail(USS_ERR_CORRUPT_DIRECTORY, "列区只覆盖到第 " + std::to_string(next) + " 帧");
 }
 
 } // namespace uss

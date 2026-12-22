@@ -14,6 +14,7 @@ target_compile_definitions(uss_testing PUBLIC USS_TESTING USS_STATIC)
 
 add_executable(uss_core_tests
   core/main.cpp
+  core/allocation.cpp
   core/codec_test.cpp
   core/definition_test.cpp
   core/directory_test.cpp

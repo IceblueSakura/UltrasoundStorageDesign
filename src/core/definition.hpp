@@ -2,8 +2,11 @@
 #pragma once
 #include "common.hpp"
 
+#include <array>
 #include <optional>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace uss {
 
@@ -72,8 +75,11 @@ ScanGroupDef parse_scan_group_definition(std::string_view json, uss_status err);
 // 文件里已有的区域、拼接组与 Scan；写端用来检查新定义，核验时用来检查全部引用。
 struct Catalog {
     struct Scan { std::string id; bool completed = false; };
-    std::vector<std::string> regions, groups;
+    std::unordered_set<std::string> regions, groups;
     std::vector<Scan> scans;
+    std::unordered_map<std::string, u32> first_scan; // 标识最早出现在哪个 Scan
+
+    void add_scan(const std::string &id, bool completed);
 
     void check(const RegionDef &r, uss_status err) const;
     void check(const ScanGroupDef &g, uss_status err) const;
@@ -85,6 +91,8 @@ struct PlaneDef {
     uss_dtype dtype = USS_U8;
     u32 elem_size = 1, components = 1;
     std::optional<u32> of; // 只适用于哪个数值平面
+    static constexpr std::size_t kCompanions = 5;
+    std::array<std::optional<u32>, kCompanions> companions; // 数值平面各自对应的状态与来源平面，解析时填好
 };
 
 struct RasterDef {

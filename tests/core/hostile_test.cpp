@@ -47,29 +47,66 @@ public:
         directory_.put(e);
     }
     // 只有头段、没有数据段的分段对象。
-    void head_only(Key key, u16 type, const Bytes &head, u32 frames) {
-        LeafEntry e = record(type, Envelope::kSegmented, head);
+    LeafEntry head_only(Key key, u16 type, const Bytes &head, u32 frames) { return segmented(key, type, head, u32(head.size()), frames); }
+    // payload 的前 head_len 字节是头段，其余为数据段。
+    LeafEntry segmented(Key key, u16 type, const Bytes &payload, u32 head_len, u32 frames) {
+        LeafEntry e = record(type, Envelope::kSegmented, payload);
         BlockDetail d;
         d.frame_count = frames;
-        d.head_len = u32(head.size());
-        d.head_xxh3 = xxh3(head);
+        d.head_len = head_len;
+        d.head_xxh3 = xxh3(ByteView(payload).subspan(0, head_len));
         e.key = key;
         e.detail = d.encode();
         directory_.put(e);
+        return e;
+    }
+    // 让另一个键也指向已有的对象。
+    void alias(Key key, LeafEntry e) {
+        e.key = key;
+        directory_.put(e);
     }
     void save(const std::string &path) {
-        std::tie(root.page_offset, root.page_xxh3) = directory_.write_dirty([&](ByteView page) { return append(page, 8); });
-        root.entry_count = directory_.entry_count();
-        root.root_seq = 1;
-        slot_.commit_seq = 3;
+        write_directory();
         slot_.root_offset = record(kRoot, 0, Bytes(kRootPayload)).object_offset;
         slot_.committed_file_size = file_.size();
         put_root(file_, slot_, root);
         write_all(path, file_);
     }
+    // 目录根放在逻辑长度 size 的末尾，中间是空洞；顶层页声明的条目数改为文件恰好装得下的最大值。
+    void save_sparse(const std::string &path, u64 size, const std::function<void(Root &)> &change) {
+        write_directory();
+        root.entry_count = size / kLeafSize;
+        store<u64>(file_.data() + root.page_offset + kEnvelopeSize + 8, root.entry_count);
+        reseal(file_, root.page_offset, kPagePayload);
+        root.page_xxh3 = xxh3(ByteView(file_).subspan(root.page_offset + kEnvelopeSize, kPagePayload));
+        change(root);
+        const auto payload = root.encode();
+        Bytes tail(kEnvelopeSize + kRootPayload);
+        const auto head = Envelope{kRoot, 0, kRootPayload, xxh3(payload), 0}.encode();
+        std::copy(head.begin(), head.end(), tail.begin());
+        std::copy(payload.begin(), payload.end(), tail.begin() + kEnvelopeSize);
+        slot_.root_offset = size - tail.size();
+        slot_.root_xxh3 = xxh3(payload);
+        slot_.committed_file_size = size;
+        for (Slot s = slot_; s.commit_seq > 1; --s.commit_seq) {
+            const auto raw = s.encode();
+            std::copy(raw.begin(), raw.end(), file_.begin() + std::ptrdiff_t((s.commit_seq - 1) % 2 * kSlotSize));
+        }
+        write_all(path, file_);
+        std::fstream f(native_path(path), std::ios::binary | std::ios::in | std::ios::out);
+        f.seekp(std::streamoff(slot_.root_offset));
+        f.write(reinterpret_cast<const char *>(tail.data()), std::streamsize(tail.size()));
+    }
+    u64 shard_align = kShardAlign;
     Root root;
 
 private:
+    void write_directory() {
+        std::tie(root.page_offset, root.page_xxh3) = directory_.write_dirty([&](ByteView page) { return append(page, 8); });
+        root.entry_count = directory_.entry_count();
+        root.root_seq = 1;
+        slot_.commit_seq = 3;
+    }
     u64 append(ByteView b, u64 align) {
         file_.resize(std::size_t(align_up(file_.size(), align)));
         file_.insert(file_.end(), b.begin(), b.end());
@@ -79,7 +116,7 @@ private:
         Envelope env{type, flags, payload.size(), flags ? 0 : xxh3(payload), 0};
         const auto head = env.encode();
         LeafEntry e;
-        e.object_offset = append(head, type == kWaveShard ? kShardAlign : 8);
+        e.object_offset = append(head, type == kWaveShard ? shard_align : 8);
         append(payload, 1);
         e.payload_len = payload.size();
         e.header_xxh3 = env.header_xxh3;
@@ -90,28 +127,49 @@ private:
     DirectoryBuilder directory_;
 };
 
-// 只有一列、整列为空的 Scan。列区不带数据段，帧数写多大文件都一样小；没有波形。
-void write_null_zone(const std::string &path, const std::string &role, const std::string &dtype, u32 frames) {
+// 一组一路、每条波一个 i8 样本的已完成 Scan，另加 columns 所写的列。返回解析后的定义。
+ScanDef add_scan(Forge &f, u64 frames, const std::string &columns = "") {
     const std::string pub = R"({"scan_id":"S1","pattern":{"id":"org.example.x","version":"1.0"},"retention":"full_wave","events":[{"id":"E0"}],
-      "groups":[{"name":"g","signal":)" + signal_json("i8", 1) + R"(,"streams":[{"id":"a","event":0}]}],
-      "columns":[{"name":"c","role":")" + role + R"(","dtype":")" + dtype + R"(","components":1,"scope":"frame","nullable":true}]})";
-    const ScanDef def = parse_public_definition(pub, USS_ERR_INVALID_DEFINITION);
+      "groups":[{"name":"g","signal":)" + signal_json("i8", 1) + R"(,"streams":[{"id":"a","event":0}]}],"columns":[)" + columns + "]}";
     Bytes scan(32);
     Put(scan.data())(u32(0))(u32(pub.size()))(u32(0))(u32(0))(XXH3_64bits(pub.data(), pub.size()))(XXH3_64bits("", 0));
     scan.insert(scan.end(), pub.begin(), pub.end());
     ScanDetail detail;
     detail.n_frames = frames, detail.storage_state = kScanCompleted, detail.end_status = USS_END_NORMAL;
-    ZoneHead zone;
-    zone.frame_count = frames;
-    ZoneColumn c;
-    c.valid_mode = kAllNull;
-    c.data_raw = u32(def.columns[0].frame_bytes() * frames);
-    zone.columns.push_back(c);
-    Forge f;
     f.object({kEntryScan, 0, 0, 0}, kScanDef, scan, detail.encode());
-    f.head_only({kEntryZone, 0, 0, 0}, kColumnZone, zone.encode(), frames);
     f.root.n_scans = f.root.n_scans_completed = 1;
+    return parse_public_definition(pub, USS_ERR_INVALID_DEFINITION);
+}
+
+// 从 start 起 count 帧、全部未留存的 Shard，没有数据段。
+void add_empty_shard(Forge &f, u64 start, u32 count) {
+    ShardHead head;
+    head.header = {0, 0, 0, 1, start, count, 1, 0};
+    SubChunk c;
+    c.raw_len = c.frame_count = count, c.k_count = 1;
+    head.chunks.push_back(c);
+    head.valid.assign(count, 0);
+    f.head_only({kEntryShard, 0, 0, start}, kWaveShard, head.encode(), count);
+}
+
+// 只有一列、整列为空的 Scan。列区不带数据段，帧数写多大文件都一样小；没有波形。
+using Zones = std::vector<std::pair<u64, u32>>; // 起始帧、帧数
+void write_null_zones(const std::string &path, const std::string &role, const std::string &dtype, u64 frames, const Zones &zones) {
+    Forge f;
+    const ScanDef def = add_scan(f, frames, R"({"name":"c","role":")" + role + R"(","dtype":")" + dtype + R"(","components":1,"scope":"frame","nullable":true})");
+    for (auto &[start, count] : zones) {
+        ZoneHead zone;
+        zone.frame_start = start, zone.frame_count = count;
+        ZoneColumn c;
+        c.valid_mode = kAllNull;
+        c.data_raw = u32(def.columns[0].frame_bytes() * count);
+        zone.columns.push_back(c);
+        f.head_only({kEntryZone, 0, 0, start}, kColumnZone, zone.encode(), count);
+    }
     f.save(path);
+}
+void write_null_zone(const std::string &path, const std::string &role, const std::string &dtype, u32 frames) {
+    write_null_zones(path, role, dtype, frames, {{0, frames}});
 }
 
 uss_status open_status(const std::string &path) {
@@ -263,6 +321,107 @@ TEST_SUITE("hostile") {
         u64 hits = 0;
         c.query_cells(0, lo, hi, [&](u64, u32) { ++hits; });
         CHECK(hits == 0);
+    }
+
+    TEST_CASE("帧号接近 2^64 的数据块：拒绝，而不是回绕后无休止循环") {
+        TempFile path;
+        {
+            Forge f;
+            add_scan(f, UINT64_MAX);
+            add_empty_shard(f, UINT64_MAX - 99, 200);
+            f.save(path.str());
+        }
+        Reader r(path.str(), USS_OPEN_SEALED_ONLY);
+        WaveRequest q;
+        q.frame_start = UINT64_MAX - 10, q.frame_count = 10, q.stream_count = q.sample_count = 1;
+        Bytes out(10);
+        CHECK(status_of([&] { r.read_waves(q, out, nullptr, 0); }) == USS_ERR_CORRUPT_DIRECTORY);
+        CHECK(!verify_file(path.str(), USS_OPEN_SEALED_ONLY, false).passed);
+
+        TempFile columns;
+        write_null_zones(columns.str(), "custom", "u8", UINT64_MAX, {{UINT64_MAX - 99, 200}});
+        Reader c(columns.str(), USS_OPEN_SEALED_ONLY);
+        CHECK(status_of([&] { c.read_column(0, 0, UINT64_MAX - 10, 10, out, nullptr, 0); }) == USS_ERR_CORRUPT_DIRECTORY);
+    }
+
+    TEST_CASE("列区有缺口、重叠或越过总帧数：按网格查找报错，不给出残缺的结果") {
+        const i32 lo[3] = {INT32_MIN, 0, 0}, hi[3] = {INT32_MAX, 0, 0};
+        auto query = [&](const Zones &zones) {
+            TempFile path;
+            write_null_zones(path.str(), "cell", "i32", 10, zones);
+            Reader r(path.str(), USS_OPEN_SEALED_ONLY);
+            return status_of([&] { r.query_cells(0, lo, hi, [](u64, u32) {}); });
+        };
+        CHECK(query({{0, 4}, {4, 6}}) == USS_OK);
+        for (const Zones &zones : {Zones{{0, 4}, {5, 5}}, Zones{{0, 4}, {3, 7}}, Zones{{0, 4}, {4, 7}}, Zones{{1, 9}}, Zones{{0, 9}}, Zones{}}) CHECK(query(zones) == USS_ERR_CORRUPT_DIRECTORY);
+    }
+
+    TEST_CASE("Shard 没有按 4096 字节对齐：拒绝") {
+        for (u64 align : {u64(8), kShardAlign}) {
+            TempFile path;
+            Forge f;
+            f.shard_align = align;
+            add_scan(f, 4);
+            add_empty_shard(f, 0, 4);
+            f.save(path.str());
+            CHECK(verify_file(path.str(), USS_OPEN_SEALED_ONLY, false).passed == (align == kShardAlign));
+            Reader r(path.str(), USS_OPEN_SEALED_ONLY);
+            WaveRequest q;
+            q.frame_count = 4, q.stream_count = q.sample_count = 1;
+            Bytes out(4);
+            CHECK(status_of([&] { r.read_waves(q, out, nullptr, 0); }) == (align == kShardAlign ? USS_OK : USS_ERR_CORRUPT_DIRECTORY));
+        }
+    }
+
+    TEST_CASE("许多目录条目指向同一张派生图：只读一次就发现，缓存的头段有上限") {
+        RasterHead head;
+        head.json = R"({"raster_id":"C1","source_scans":[{"scan_index":0,"scan_id":"S1"}],"layout":{"type":"grid","height":1,"width":1,"tile_height":1,"tile_width":1,
+          "crs_ref":"w","row_axis":{"name":"V","origin":0,"step":1,"unit":"mm"},"col_axis":{"name":"U","origin":0,"step":1,"unit":"mm"}},
+          "planes":[{"name":"a","role":"value","dtype":"u8","unit":"x","quantity_kind":"k"},{"name":"s","role":"status","dtype":"u8"}],"note":")" + std::string(8 << 20, 'x') + "\"}";
+        head.def = parse_raster_definition(head.json, USS_ERR_INVALID_DEFINITION);
+        const u8 zero = 0;
+        const u64 table = RasterHead::table_offset(head.json.size()), data = table + 2 * 32;
+        for (u64 i = 0; i < 2; ++i) {
+            Tile t;
+            t.rel = data + i * 8, t.raw_len = t.stored_len = 1, t.xxh3 = xxh3({&zero, 1});
+            head.tiles.push_back(t);
+        }
+        const Bytes encoded = head.encode();
+        constexpr u32 n = 3000; // 逐条读入并留住头段需要 24 GiB
+        TempFile path;
+        Forge f(2);
+        Bytes record = encoded;
+        record.resize(std::size_t(data + 16 - kEnvelopeSize));
+        const LeafEntry e = f.segmented({kEntryRaster, 0, 0, 0}, kRaster, record, u32(encoded.size()), 0);
+        for (u32 i = 1; i < n; ++i) f.alias({kEntryRaster, 0, 0, i}, e);
+        f.root.n_rasters = n;
+        f.save(path.str());
+        const Report report = verify_file(path.str(), USS_OPEN_SEALED_ONLY, false);
+        CHECK(!report.passed);
+        CHECK(report.json.find("与前面的对象重叠") != std::string::npos);
+        CHECK(report.json.size() < (1u << 20));
+        Reader r(path.str(), USS_OPEN_SEALED_ONLY);
+        CHECK(r.find_raster("C1") == 0);
+        CHECK(status_of([&] { r.find_raster("没有"); }) == USS_ERR_CORRUPT_DIRECTORY);
+        const std::weak_ptr<const Reader::RasterView> first = r.raster(0);
+        CHECK(!first.expired());
+        for (u32 i = 1; i < 12; ++i) r.raster(i);
+        CHECK(first.expired());
+        CHECK(r.raster(0)->head.def.id == "C1");
+    }
+
+    TEST_CASE("空洞很大的文件声明数千万个 Scan：核验很快结束，报告不随声明增长") {
+        TempFile path;
+        Forge f;
+        for (u32 i = 0; i < 40; ++i) f.object({kEntryRegion, 0, 0, i}, kRegionDef, Bytes(8), {}); // 目录有两层，顶层页的条目数只是声明
+        f.save_sparse(path.str(), 4ull << 30, [](Root &r) {
+            r.n_scans = u32(r.entry_count);
+            r.n_scans_completed = 1;
+        });
+        const Report report = verify_file(path.str(), USS_OPEN_SEALED_ONLY, false);
+        CHECK(!report.passed);
+        CHECK(report.json.size() < (2u << 20));
+        CHECK(report.json.find("只列出前 1000 个") != std::string::npos);
     }
 
     TEST_CASE("随机改写目录根并重算摘要：只许报错或给出报告") {
