@@ -1,0 +1,78 @@
+find_package(doctest REQUIRED)
+
+# 测试直接编译核心源码，以便使用读写注入点和内部类型。
+add_library(uss_testing STATIC)
+foreach(source IN LISTS USS_SOURCES)
+  target_sources(uss_testing PRIVATE ${CMAKE_SOURCE_DIR}/${source})
+endforeach()
+uss_configure(uss_testing)
+target_include_directories(uss_testing PUBLIC ${CMAKE_SOURCE_DIR}/src/core)
+if(USS_XXHASH_INCLUDE)
+  target_include_directories(uss_testing SYSTEM PUBLIC ${USS_XXHASH_INCLUDE})
+endif()
+target_compile_definitions(uss_testing PUBLIC USS_TESTING USS_STATIC)
+
+add_executable(uss_core_tests
+  core/main.cpp
+  core/codec_test.cpp
+  core/definition_test.cpp
+  core/directory_test.cpp
+  core/roundtrip_test.cpp
+  core/raster_test.cpp
+  core/failure_test.cpp
+  core/corruption_test.cpp
+  core/hostile_test.cpp)
+target_link_libraries(uss_core_tests PRIVATE uss_testing doctest::doctest)
+
+# 每个测试套件单独登记，便于并行。
+foreach(suite codec definition directory roundtrip live raster failure powerloss corruption hostile)
+  add_test(NAME core.${suite} COMMAND uss_core_tests --test-suite=${suite} --no-skipped-summary)
+endforeach()
+
+# 公开头文件能被 C11 编译，且共享库可独立完成一次写读。
+add_executable(uss_c_smoke core/c_smoke.c)
+target_link_libraries(uss_c_smoke PRIVATE uss)
+add_test(NAME c_api.smoke COMMAND uss_c_smoke ${CMAKE_CURRENT_BINARY_DIR}/c_smoke.uss)
+
+# 跨进程：边写边读，以及随机强制结束写进程；后者按种子分成几份并行。
+add_executable(uss_process_test core/process_test.cpp)
+target_link_libraries(uss_process_test PRIVATE uss)
+add_test(NAME process.live COMMAND $<TARGET_FILE:uss_process_test> live ${CMAKE_CURRENT_BINARY_DIR}/live.uss)
+foreach(seed 1 2 3 4)
+  add_test(NAME process.kill${seed} COMMAND $<TARGET_FILE:uss_process_test> kill ${CMAKE_CURRENT_BINARY_DIR}/kill${seed}.uss 40 ${seed})
+endforeach()
+
+# 独立参考实现：自检、与本库互读、命令行退出码。脚本自带内存上限，见 tools/memlimit.py。
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  execute_process(COMMAND ${Python3_EXECUTABLE} -c "import numpy, lz4.block, zstandard, xxhash, resource"
+    RESULT_VARIABLE missing OUTPUT_QUIET ERROR_QUIET)
+endif()
+if(Python3_FOUND AND missing EQUAL 0)
+  set(has_reference ON)
+else()
+  set(has_reference OFF)
+endif()
+option(USS_REFERENCE_TESTS "运行独立参考实现的测试，需要 Python 及 numpy、lz4、zstandard、xxhash" ${has_reference})
+if(USS_REFERENCE_TESTS)
+  set(reference ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1 ${Python3_EXECUTABLE})
+  foreach(case fixtures partial_reads tiling head_and_seal rasters definitions corruption declared_counts random_flips random_metadata)
+    add_test(NAME reference.self.${case} COMMAND ${reference} ${CMAKE_SOURCE_DIR}/tools/test_ref.py ${case})
+  endforeach()
+  foreach(part samples definitions cli)
+    add_test(NAME reference.cross.${part} COMMAND ${reference} ${CMAKE_SOURCE_DIR}/tools/cross_check.py $<TARGET_FILE:uss> ${part})
+  endforeach()
+  foreach(part written mutations)
+    foreach(seed 1 2 3)
+      add_test(NAME reference.cross.${part}${seed} COMMAND ${reference} ${CMAKE_SOURCE_DIR}/tools/cross_check.py $<TARGET_FILE:uss> ${part} ${seed})
+    endforeach()
+  endforeach()
+else()
+  message(WARNING "没有运行参考实现测试所需的 Python 模块，跳过 reference.*")
+endif()
+
+get_property(all_tests DIRECTORY PROPERTY TESTS)
+set_tests_properties(${all_tests} PROPERTIES TIMEOUT 120)
+
+add_executable(uss_bench core/bench.cpp)
+target_link_libraries(uss_bench PRIVATE uss)

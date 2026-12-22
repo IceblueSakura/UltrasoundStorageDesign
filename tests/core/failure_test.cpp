@@ -1,0 +1,189 @@
+// 读写故障与掉电：任一时刻中断后，文件都回到最后一次报告成功的提交或更新的完整提交。
+#include "support.hpp"
+
+using namespace uss;
+using namespace uss::test;
+
+namespace {
+
+struct HookGuard {
+    explicit HookGuard(std::function<void(IoOp, u64, ByteView)> f) { test_io_hook = std::move(f); }
+    ~HookGuard() { test_io_hook = nullptr; }
+};
+
+struct Workload {
+    Sample sample = single_element("S1", {{"i16", 1, 64}, {"u8", 2, 20}});
+    Input input = Input::make(sample, 60, 4);
+
+    // 每次确认提交后以“已确认帧数、是否已封存”回调。
+    void run(Writer &w, const std::function<void(u64 frames, bool sealed)> &acknowledged) const {
+        ScanOptions o = options(sample);
+        o.shard_bytes = 1200;
+        o.zone_frames = 7;
+        w.begin_scan(o);
+        for (u64 at = 0; at < 60; at += 15) {
+            input.append_to(w, at, 15);
+            if (at == 45) break;
+            w.flush();
+            acknowledged(at + 15, false);
+        }
+        w.complete_scan(USS_END_NORMAL, 0);
+        acknowledged(60, false);
+        w.seal();
+        acknowledged(60, true);
+    }
+};
+
+// 打开恢复视图，返回可读帧数；内容须与输入逐字节一致。
+u64 recovered_frames(const std::string &path, const Input &in) {
+    Reader r(path, USS_OPEN_RECOVER_READONLY);
+    if (!r.root().n_scans) return 0;
+    const u64 n = r.scan_detail(0).n_frames;
+    REQUIRE(in.matches(r, 0, n));
+    const Report report = verify_file(path, USS_OPEN_RECOVER_READONLY, false);
+    REQUIRE_MESSAGE(report.passed, report.json);
+    return n;
+}
+
+} // namespace
+
+TEST_SUITE("failure") {
+    TEST_CASE("任一次写入或同步报错后，进度如实、已提交数据可读、可封存") {
+        const Workload load;
+        int total = 0;
+        {
+            TempFile path;
+            Writer w(path.str(), "", {});
+            HookGuard hook([&](IoOp, u64, ByteView) { ++total; });
+            load.run(w, [](u64, bool) {});
+        }
+        REQUIRE(total > 30);
+        int sealed = 0, unknown = 0;
+        for (int fail_at = 0; fail_at < total; ++fail_at) {
+            CAPTURE(fail_at);
+            TempFile path;
+            u64 acknowledged = 0;
+            bool done = false;
+            uss_writer_progress p{};
+            uss_status seal_status = USS_OK;
+            {
+                Writer w(path.str(), "", {});
+                {
+                    int n = 0;
+                    HookGuard hook([&](IoOp, u64, ByteView) {
+                        if (n++ == fail_at) fail(USS_ERR_NO_SPACE, "注入的错误");
+                    });
+                    CHECK(status_of([&] { load.run(w, [&](u64 f, bool s) { acknowledged = f, done = s; }); }) == USS_ERR_NO_SPACE);
+                }
+                w.progress(p);
+                CHECK(p.state == USS_WRITER_FAILED);
+                CHECK(p.committed_frames == acknowledged);
+                CHECK(p.publish != USS_PUBLISH_DONE);
+                CHECK(status_of([&] { w.flush(); }) == USS_ERR_INVALID_STATE);
+                const u64 before = std::filesystem::file_size(path.str());
+                seal_status = status_of([&] { w.seal_with_failure(-9); });
+                CHECK(std::filesystem::file_size(path.str()) == before); // 不追加数据
+            }
+            // 第二个封存槽写入失败时也报错，重新打开即可看到已经封存。
+            REQUIRE(!done);
+            const u64 n = recovered_frames(path.str(), load.input);
+            CHECK(n >= acknowledged);
+            if (p.publish == USS_PUBLISH_UNKNOWN) {
+                ++unknown;
+                CHECK(seal_status == USS_ERR_INVALID_STATE);
+                if (Reader(path.str(), USS_OPEN_RECOVER_READONLY).slot().lifecycle == kLive && n) repair_seal(path.str(), -9);
+            } else {
+                CHECK(n == acknowledged);
+                CHECK(seal_status == (acknowledged ? USS_OK : USS_ERR_INVALID_STATE));
+            }
+            if (n) {
+                Reader r(path.str(), USS_OPEN_SEALED_ONLY);
+                CHECK(load.input.matches(r, 0, n));
+                ++sealed;
+            }
+        }
+        CHECK(unknown > 5);
+        CHECK(sealed > 20);
+    }
+
+    TEST_CASE("新建失败不留下残件") {
+        for (int fail_at = 0; fail_at < 5; ++fail_at) {
+            TempFile path;
+            int n = 0;
+            uss_status s;
+            {
+                HookGuard hook([&](IoOp, u64, ByteView) {
+                    if (n++ == fail_at) fail(USS_ERR_IO, "注入的错误");
+                });
+                s = status_of([&] { Writer w(path.str(), "", {}); });
+            }
+            CHECK(std::filesystem::exists(path.str()) == (s == USS_OK));
+        }
+    }
+}
+
+TEST_SUITE("powerloss") {
+    // 记录全部写入与同步，再在每个位置“断电”：同步过的写入一定在，其后的写入任意缺失、任意残缺。
+    TEST_CASE("任一时刻断电后都能恢复到已确认的提交") {
+        const Workload load;
+        struct Op { bool sync; u64 offset; Bytes data; };
+        std::vector<Op> log;
+        struct Ack { std::size_t ops; u64 frames; bool sealed; };
+        std::vector<Ack> acks;
+        TempFile path;
+        {
+            HookGuard hook([&](IoOp op, u64 off, ByteView d) { log.push_back({op == IoOp::Sync, off, Bytes(d.begin(), d.end())}); });
+            Writer w(path.str(), "", {});
+            acks.push_back({log.size(), 0, false});
+            load.run(w, [&](u64 f, bool s) { acks.push_back({log.size(), f, s}); });
+        }
+        Random rng(6);
+        TempFile image_path;
+        Bytes durable;
+        auto apply = [](Bytes &img, u64 off, ByteView d) {
+            if (img.size() < off + d.size()) img.resize(std::size_t(off + d.size()));
+            std::copy(d.begin(), d.end(), img.begin() + std::ptrdiff_t(off));
+        };
+        std::vector<const Op *> pending;
+        u64 checked = 0, advanced = 0;
+        for (std::size_t i = 0; i <= log.size(); ++i) {
+            // 此刻 log[0, i) 已发出，pending 为尚未同步的写入。
+            Ack ack{0, 0, false};
+            for (auto &a : acks)
+                if (a.ops <= i) ack = a;
+            if (ack.ops) {
+                for (int variant = 0; variant < 12; ++variant) {
+                    Bytes img = durable;
+                    for (std::size_t k = 0; k < pending.size(); ++k) {
+                        const Op &op = *pending[k];
+                        const bool newest = k + 1 == pending.size();
+                        if (variant == 0) continue;                 // 全部丢失
+                        if (variant == 1) { apply(img, op.offset, op.data); continue; } // 全部写到
+                        if (variant < 8 && rng() % 2) continue;     // 任意子集、任意顺序
+                        std::size_t from = 0, to = op.data.size();
+                        if (variant >= 4 && (newest || variant >= 8)) { // 残缺写入
+                            from = rng() % (std::min<std::size_t>(to, 300));
+                            to = from + rng() % (to - from + 1);
+                        }
+                        apply(img, op.offset + from, ByteView(op.data).subspan(from, to - from));
+                    }
+                    write_all(image_path.str(), img);
+                    const u64 n = recovered_frames(image_path.str(), load.input);
+                    CHECK(n >= ack.frames);
+                    advanced += n > ack.frames;
+                    if (ack.sealed) CHECK(Reader(image_path.str(), USS_OPEN_SEALED_ONLY).slot().lifecycle == kSealed);
+                    ++checked;
+                }
+            }
+            if (i == log.size()) break;
+            if (log[i].sync) {
+                for (auto *op : pending) apply(durable, op->offset, op->data);
+                pending.clear();
+            } else {
+                pending.push_back(&log[i]);
+            }
+        }
+        CHECK(checked > 500);
+        CHECK(advanced > 0); // 确实覆盖了“已写到但尚未确认”的情形
+    }
+}

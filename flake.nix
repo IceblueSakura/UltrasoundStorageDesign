@@ -1,5 +1,5 @@
 {
-  description = "Ultrasound Storage Design & HDF5 2.x development environment";
+  description = "Ultrasound Storage SDK";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -9,6 +9,9 @@
   outputs = { self, nixpkgs, systems }:
     let
       eachSystem = nixpkgs.lib.genAttrs (import systems);
+      sdkLibraries = pkgs: [ pkgs.lz4 pkgs.zstd pkgs.xxhash pkgs.yyjson pkgs.doctest ];
+      # 独立参考实现所用的 Python
+      referencePython = pkgs: pkgs.python3.withPackages (ps: [ ps.numpy ps.lz4 ps.zstandard ps.xxhash ]);
     in
     {
       overlays.default = final: prev: rec {
@@ -78,7 +81,22 @@
             ps.lz4
           ]);
 
-          default = hdf5_2;
+          # 存储 SDK：共享库、C 头文件和 uss-cli
+          uss = pkgs.stdenv.mkDerivation {
+            pname = "uss";
+            version = "0.1.0";
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [ ./CMakeLists.txt ./include ./src ./cli ./tests ./tools ];
+            };
+            nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.pkg-config ];
+            nativeCheckInputs = [ (referencePython pkgs) ];
+            cmakeFlags = [ "-DUSS_REFERENCE_TESTS=ON" ];
+            buildInputs = sdkLibraries pkgs;
+            doCheck = true;
+          };
+
+          default = uss;
         }
       );
 
@@ -98,6 +116,12 @@
         in
         {
           default = pkgs.mkShell {
+            name = "uss-sdk";
+            packages = [ pkgs.cmake pkgs.ninja pkgs.pkg-config (referencePython pkgs) ] ++ sdkLibraries pkgs;
+          };
+
+          # 归档的 HDF5 性能实验所用环境
+          hdf5-archive = pkgs.mkShell {
             name = "ultrasound-hdf5-2-env";
             packages = [
               hdf5Pkg

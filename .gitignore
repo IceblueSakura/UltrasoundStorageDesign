@@ -1,5 +1,6 @@
 # Build and environment artifacts
 build/
+build-*/
 result
 result-*
 .direnv/
