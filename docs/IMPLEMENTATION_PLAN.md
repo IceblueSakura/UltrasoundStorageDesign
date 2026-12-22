@@ -12,7 +12,7 @@
 | 2 | 压缩、列、位置查找、多 Scan、区域与拼接组、派生图与旁路 | 完成（Linux） |
 | 3 | 掉电枚举、I/O 失败注入、逐字节损坏、随机结束进程、跨进程边写边读 | 完成（Linux） |
 | 4 | 只凭格式规范写成的独立读写程序，与本库双向互读 | 完成 |
-| 5 | Windows x64 编译与全部测试 | 未开始 |
+| 5 | Windows x64 编译与全部测试 | MinGW 交叉编译，核心测试在 Wine 中通过；真实 Windows 与 MSVC 未测 |
 | 6 | `.NET` 绑定（`net10.0`、`net48`），接入主系统首条流程 | 未开始 |
 | 7 | 发行包：静态链接依赖、低 glibc 基线、静态 CRT | 未开始 |
 | 8 | 用真实设备波形校准默认值；连续数小时、超过内存的写入与读取 | 等待设备输入 |
@@ -60,6 +60,7 @@
 nix develop
 cmake -S . -B build -G Ninja && cmake --build build
 ctest --test-dir build -j
+nix build .#uss-windows          # uss.dll 与 uss-cli.exe，构建时在 Wine 中跑测试
 ```
 
 `reference.*` 测试需要 Python 及 numpy、lz4、zstandard、xxhash，缺少时跳过并提示。加 `-DUSS_SANITIZE=ON` 用内存与未定义行为检查构建。吞吐用 `build/tests/uss_bench` 测量。

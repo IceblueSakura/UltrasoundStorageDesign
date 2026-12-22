@@ -98,6 +98,37 @@
 
           default = uss;
         }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # Windows x64 的 uss.dll 与 uss-cli.exe：MinGW 交叉编译，构建时在 Wine 里跑完测试。
+          uss-windows =
+            let
+              win = pkgs.pkgsCross.mingw-ucrt-x86_64;
+              static = lib: lib.overrideAttrs (old: {
+                cmakeFlags = (old.cmakeFlags or [ ]) ++ [ "-DBUILD_SHARED_LIBS=OFF" "-DBUILD_STATIC_LIBS=ON" ];
+              });
+            in
+            win.stdenv.mkDerivation {
+              pname = "uss-windows";
+              version = "0.1.0";
+              src = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.unions [ ./CMakeLists.txt ./include ./src ./cli ./tests ];
+              };
+              nativeBuildInputs = [ pkgs.cmake pkgs.ninja win.buildPackages.pkg-config pkgs.wineWow64Packages.minimal pkgs.util-linux ];
+              buildInputs = [ (static win.lz4) (win.zstd.override { static = true; }) (static win.yyjson) win.xxhash win.doctest ];
+              cmakeFlags = [ "-DUSS_REFERENCE_TESTS=OFF" ];
+              # Wine 不执行作业对象的内存上限，由外层的 prlimit 代替；测试程序启动时会验证它确实生效。
+              preConfigure = ''
+                export WINEPREFIX=$TMPDIR/wine WINEDEBUG=-all HOME=$TMPDIR LC_ALL=C.UTF-8
+                cmakeFlagsArray+=("-DCMAKE_CROSSCOMPILING_EMULATOR=$(command -v prlimit);--as=2147483648;$(command -v wine)")
+              '';
+              postBuild = ''
+                wineboot --init
+                ctest -j $NIX_BUILD_CORES --output-on-failure
+                wineserver -k
+              '';
+            };
+        }
       );
 
       devShells = eachSystem (system:

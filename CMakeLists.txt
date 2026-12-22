@@ -28,6 +28,14 @@ if(USS_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+if(WIN32)
+  # Windows 从程序所在目录找动态库，因此全部产物放在一起。
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+endif()
+if(MINGW)
+  add_link_options(-static) # 编译器自带的运行库也链接进来，交付时只有一个 uss.dll
+endif()
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4>=1.9)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd>=1.5)
@@ -64,6 +72,9 @@ if(UNIX)
   # 只导出 C 接口，不泄漏标准库模板实例。
   target_link_options(uss PRIVATE "-Wl,--version-script=${CMAKE_SOURCE_DIR}/src/core/exports.map")
   set_target_properties(uss PROPERTIES LINK_DEPENDS "${CMAKE_SOURCE_DIR}/src/core/exports.map")
+endif()
+if(WIN32)
+  set_target_properties(uss PROPERTIES PREFIX "") # 各编译器都产出 uss.dll
 endif()
 set_target_properties(uss PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0)
 

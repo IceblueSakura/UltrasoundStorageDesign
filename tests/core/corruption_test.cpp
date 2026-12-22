@@ -42,7 +42,7 @@ TEST_SUITE("corruption") {
         }
         TempFile bad_path;
         write_all(bad_path.str(), good);
-        std::fstream f(bad_path.str(), std::ios::in | std::ios::out | std::ios::binary);
+        std::fstream f(native_path(bad_path.str()), std::ios::in | std::ios::out | std::ios::binary);
         auto poke = [&](std::size_t at, u8 v) {
             f.seekp(std::streamoff(at));
             f.put(char(v));
@@ -125,7 +125,7 @@ TEST_SUITE("corruption") {
             in.append_to(w, 10, 10);
             w.flush();
         }
-        std::filesystem::resize_file(path.str(), std::filesystem::file_size(path.str()) - 64);
+        std::filesystem::resize_file(native_path(path.str()), std::filesystem::file_size(native_path(path.str())) - 64);
         CHECK(status_of([&] { Reader r(path.str(), USS_OPEN_RECOVER_READONLY); }) == USS_ERR_CORRUPT_HEADER);
     }
 

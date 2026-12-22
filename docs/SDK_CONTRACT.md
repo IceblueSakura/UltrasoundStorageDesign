@@ -127,7 +127,7 @@ uss_core_writer_close(writer);
 - 支持 Linux 与 Windows x64 的本地文件系统。网络共享盘上的写入不在支持范围。
 - 路径是 UTF-8。Windows 上读写双方都允许共享读、写和删除。
 
-Windows 部分已编写，尚未在 Windows 上编译或验证。
+Windows 版目前由 MinGW 交叉编译，同一套核心测试在 Wine 中通过，尚未在真实 Windows 上验证。
 
 ---
 
@@ -136,7 +136,7 @@ Windows 部分已编写，尚未在 Windows 上编译或验证。
 
 - C++20 实现，发行一个共享库（`libuss.so`、`uss.dll`），只导出 `uss_core_*`。`uss_views` 加入后只能包含 `uss_core.h`，由构建保证。
 - 第三方依赖只有 LZ4、Zstd、xxHash 和 yyjson，发行包静态链接。不依赖 HDF5、Vulkan 或 CUDA。
-- 发行基线：Linux 用较低 glibc 的构建环境，Windows 用静态 CRT。尚未配置。
+- 发行基线：Linux 用较低 glibc 的构建环境，尚未配置。Windows 的 `uss.dll` 只依赖 Windows 10 起系统自带的 UCRT，不带其他运行库。
 
 <a id="bindings-cli"></a>
 **.NET**（`net10.0` 与 `net48`，x64）：安全句柄、指针加 64 位长度的重载和便利重载、错误码对应的异常。封装层自身失败时仍须能查到已落盘帧数。

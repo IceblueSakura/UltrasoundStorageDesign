@@ -37,9 +37,9 @@ add_test(NAME c_api.smoke COMMAND uss_c_smoke ${CMAKE_CURRENT_BINARY_DIR}/c_smok
 # 跨进程：边写边读，以及随机强制结束写进程；后者按种子分成几份并行。
 add_executable(uss_process_test core/process_test.cpp)
 target_link_libraries(uss_process_test PRIVATE uss)
-add_test(NAME process.live COMMAND $<TARGET_FILE:uss_process_test> live ${CMAKE_CURRENT_BINARY_DIR}/live.uss)
+add_test(NAME process.live COMMAND uss_process_test live ${CMAKE_CURRENT_BINARY_DIR}/live.uss)
 foreach(seed 1 2 3 4)
-  add_test(NAME process.kill${seed} COMMAND $<TARGET_FILE:uss_process_test> kill ${CMAKE_CURRENT_BINARY_DIR}/kill${seed}.uss 40 ${seed})
+  add_test(NAME process.kill${seed} COMMAND uss_process_test kill ${CMAKE_CURRENT_BINARY_DIR}/kill${seed}.uss 40 ${seed})
 endforeach()
 
 # 独立参考实现：自检、与本库互读、命令行退出码。脚本自带内存上限，见 tools/memlimit.py。

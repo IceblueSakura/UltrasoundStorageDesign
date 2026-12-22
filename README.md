@@ -7,7 +7,7 @@
 - 波形逐位无损，缺失、全零和质量不可用分开记录。
 - C++20 实现，公开接口是一份 [C11 头文件](include/uss_core.h)，附命令行工具 `uss-cli`。
 
-**状态：开发中。**底层存取在 Linux x64 上可用并有自动测试；Windows、`.NET` 绑定和视图层尚未完成。文件格式与接口都可能不兼容地改变，现在写出的文件只用于开发和测试。
+**状态：开发中。**底层存取在 Linux x64 上可用并有自动测试；Windows 版只在 Wine 中测过；`.NET` 绑定和视图层尚未完成。文件格式与接口都可能不兼容地改变，现在写出的文件只用于开发和测试。
 
 ```bash
 nix develop                                   # 或自备 CMake、Ninja、lz4、zstd、xxHash、yyjson、doctest

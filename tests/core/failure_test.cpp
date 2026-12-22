@@ -80,9 +80,9 @@ TEST_SUITE("failure") {
                 CHECK(p.committed_frames == acknowledged);
                 CHECK(p.publish != USS_PUBLISH_DONE);
                 CHECK(status_of([&] { w.flush(); }) == USS_ERR_INVALID_STATE);
-                const u64 before = std::filesystem::file_size(path.str());
+                const u64 before = std::filesystem::file_size(native_path(path.str()));
                 seal_status = status_of([&] { w.seal_with_failure(-9); });
-                CHECK(std::filesystem::file_size(path.str()) == before); // 不追加数据
+                CHECK(std::filesystem::file_size(native_path(path.str())) == before); // 不追加数据
             }
             // 第二个封存槽写入失败时也报错，重新打开即可看到已经封存。
             REQUIRE(!done);
@@ -117,7 +117,7 @@ TEST_SUITE("failure") {
                 });
                 s = status_of([&] { Writer w(path.str(), "", {}); });
             }
-            CHECK(std::filesystem::exists(path.str()) == (s == USS_OK));
+            CHECK(std::filesystem::exists(native_path(path.str())) == (s == USS_OK));
         }
     }
 }

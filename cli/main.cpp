@@ -9,6 +9,15 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <shellapi.h>
+#endif
+
 namespace {
 
 constexpr int kExitFailed = 1; // 核验没有通过
@@ -107,13 +116,35 @@ int verify(const char *path, uint32_t intent, uint32_t flags) {
     return uss_core_report_passed(raw) ? 0 : kExitFailed;
 }
 
+// 命令行参数，一律为 UTF-8。Windows 的 argv 按系统代码页转换，会丢掉中文路径，因此改从宽字符命令行取得。
+std::vector<std::string> arguments([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
+#if defined(_WIN32)
+    SetConsoleOutputCP(CP_UTF8);
+    std::vector<std::string> out;
+    int n = 0;
+    LPWSTR *wide = CommandLineToArgvW(GetCommandLineW(), &n);
+    for (int i = 0; wide && i < n; ++i) {
+        const int size = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string s(size > 0 ? std::size_t(size) : 1, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, s.data(), size, nullptr, nullptr);
+        s.pop_back(); // 末尾的 0
+        out.push_back(std::move(s));
+    }
+    LocalFree(wide);
+    return out;
+#else
+    return {argv, argv + argc};
+#endif
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc < 3) return usage();
-    const std::string command = argv[1];
-    const char *path = argv[2];
-    const std::vector<std::string> rest(argv + 3, argv + argc);
+    const std::vector<std::string> args = arguments(argc, argv);
+    if (args.size() < 3) return usage();
+    const std::string &command = args[1];
+    const char *path = args[2].c_str();
+    const std::vector<std::string> rest(args.begin() + 3, args.end());
     if (command == "inspect" && rest.empty()) return inspect(path);
     const bool structure = rest.size() == 1 && rest[0] == "--structure-only";
     if (command == "verify" && (rest.empty() || structure)) return verify(path, USS_OPEN_SEALED_ONLY, structure ? USS_VERIFY_STRUCTURE_ONLY : 0);

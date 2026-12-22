@@ -13,9 +13,19 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
-#include <unistd.h>
+#if defined(_WIN32)
+#  include <process.h>
+#else
+#  include <unistd.h>
+#endif
 
 namespace uss::test {
+
+#if defined(_WIN32)
+inline int process_id() { return ::_getpid(); }
+#else
+inline int process_id() { return int(::getpid()); }
+#endif
 
 // 固定种子的随机数，直接给出 u32。
 class Random {
@@ -30,16 +40,22 @@ private:
     std::mt19937 engine_;
 };
 
+// SDK 的路径是 UTF-8；标准库在 Windows 上按系统代码页解释窄字符串，因此经过 u8string 转换。
+inline std::filesystem::path native_path(const std::string &utf8) { return std::u8string(utf8.begin(), utf8.end()); }
+
+// 文件名带空格和中文，顺便验证路径编码。
 class TempFile {
 public:
     TempFile() {
         static std::atomic<int> n{0};
-        path_ = (std::filesystem::temp_directory_path() / ("uss-test-" + std::to_string(::getpid()) + "-" + std::to_string(n++) + ".uss")).string();
-        std::filesystem::remove(path_);
+        const auto name = "uss 测试 " + std::to_string(process_id()) + "-" + std::to_string(n++) + ".uss";
+        const std::u8string full = (std::filesystem::temp_directory_path() / native_path(name)).u8string();
+        path_.assign(full.begin(), full.end());
+        std::filesystem::remove(native_path(path_));
     }
     ~TempFile() {
         std::error_code e;
-        std::filesystem::remove(path_, e);
+        std::filesystem::remove(native_path(path_), e);
     }
     TempFile(const TempFile &) = delete;
     const std::string &str() const { return path_; }
@@ -49,11 +65,11 @@ private:
 };
 
 inline Bytes read_all(const std::string &p) {
-    std::ifstream f(p, std::ios::binary);
+    std::ifstream f(native_path(p), std::ios::binary);
     return Bytes(std::istreambuf_iterator<char>(f), {});
 }
 inline void write_all(const std::string &p, ByteView b) {
-    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    std::ofstream f(native_path(p), std::ios::binary | std::ios::trunc);
     f.write(reinterpret_cast<const char *>(b.data()), std::streamsize(b.size()));
 }
 
