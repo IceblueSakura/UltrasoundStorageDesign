@@ -13,11 +13,11 @@
 | 3 | 掉电枚举、I/O 失败注入、逐字节损坏、随机结束进程、跨进程边写边读 | 完成（Linux） |
 | 4 | 只凭格式规范写成的独立读写程序，与本库双向互读 | 完成 |
 | 5 | Windows x64 编译与全部测试 | MinGW 交叉编译，核心测试在 Wine 中通过；真实 Windows 与 MSVC 未测 |
-| 6 | `.NET` 绑定（`net10.0`、`net48`），接入主系统首条流程 | 未开始 |
+| 6 | `.NET` 绑定（`net10.0`、`net48`），接入主系统首条流程 | 绑定完成，在 Linux 的 .NET 10 与 Mono 上通过测试，`net10.0` 另在 Wine 中跑过；真实 .NET Framework 未测；接入主系统未开始 |
 | 7 | 发行包：静态链接依赖、低 glibc 基线、静态 CRT | 未开始 |
 | 8 | 用真实设备波形校准默认值；连续数小时、超过内存的写入与读取 | 等待设备输入 |
 
-第 5、6 步互不依赖。接口形状在第 6 步之后再考虑稳定。
+接口形状在接入主系统之后再考虑稳定。
 
 ## 第二批：`uss_views`
 
@@ -52,6 +52,7 @@
 | `src/core/blocks.*`、`raster.*` | 波形 Shard、列区、派生图 |
 | `src/core/writer.*`、`reader.*`、`verify.*` | 写者、读者、核验与补封存 |
 | `src/core/os_io.*` | 唯一区分平台的部分 |
+| `bindings/dotnet/` | `.NET` 绑定与它的测试 |
 | `cli/`、`tests/`、`tools/` | 命令行、测试、独立参考实现 |
 
 构建与测试：
@@ -63,4 +64,4 @@ ctest --test-dir build -j
 nix build .#uss-windows          # uss.dll 与 uss-cli.exe，构建时在 Wine 中跑测试
 ```
 
-`reference.*` 测试需要 Python 及 numpy、lz4、zstandard、xxhash，缺少时跳过并提示。加 `-DUSS_SANITIZE=ON` 用内存与未定义行为检查构建。吞吐用 `build/tests/uss_bench` 测量。
+`reference.*` 测试需要 Python 及 numpy、lz4、zstandard、xxhash，缺少时跳过并提示。`dotnet.*` 测试需要 .NET 10 SDK 与 Mono，用 `nix develop .#dotnet` 进入带有两者的环境；第一次运行会联网取 NuGet 包，没有 `dotnet` 命令时不登记。加 `-DUSS_SANITIZE=ON` 用内存与未定义行为检查构建。吞吐用 `build/tests/uss_bench` 测量。

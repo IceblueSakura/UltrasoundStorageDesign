@@ -151,6 +151,14 @@
             packages = [ pkgs.cmake pkgs.ninja pkgs.pkg-config (referencePython pkgs) ] ++ sdkLibraries pkgs;
           };
 
+          # 另加 .NET 10 SDK 与 Mono，用来编译和测试 .NET 绑定
+          dotnet = pkgs.mkShell {
+            name = "uss-sdk-dotnet";
+            inputsFrom = [ self.devShells.${system}.default ];
+            packages = [ pkgs.dotnet-sdk_10 pkgs.mono ];
+            DOTNET_CLI_TELEMETRY_OPTOUT = "1";
+          };
+
           # 归档的 HDF5 性能实验所用环境
           hdf5-archive = pkgs.mkShell {
             name = "ultrasound-hdf5-2-env";

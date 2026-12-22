@@ -1,6 +1,6 @@
 # 验证计划
 
-通过与否以这里为准。状态只按实际跑过的写：**已测**指自动测试在 Linux x64 通过，用的是合成数据。除 `reference.*` 外，这些测试也在 Wine 中对 Windows 版跑过；真实 Windows 全部未测。
+通过与否以这里为准。状态只按实际跑过的写：**已测**指自动测试在 Linux x64 通过，用的是合成数据。除 `reference.*` 外，这些测试也在 Wine 中对 Windows 版跑过；`net48` 的测试在 Linux 上由 Mono 运行。真实 Windows 与 .NET Framework 全部未测。
 
 <a id="risk-verification"></a>
 ## 1. 可靠性怎样验证
@@ -13,6 +13,7 @@
 | 损坏没被发现 | 翻转已封存文件的字节：波形与列内容抽查，其余逐字节；每次改动要么被核验发现，要么落在规范声明不受保护的填充里 | `core.corruption` |
 | 损坏的文件声明离谱的数量，耗尽内存或越界 | 把计数、帧数、瓦片数改成极大值并重算全部摘要，要求立刻报格式错误；随机改写元数据再核验 | `core.hostile`、`reference.self.declared_counts`、`reference.self.random_metadata` |
 | 边写边读看到半次提交 | 三个进程同时跟随一个写进程，逐帧比较 | `process.live`、`core.live` |
+| `.NET` 封装写错布局或丢掉失败信息 | 两个目标框架逐项核对全部信息结构、数组与非托管缓冲、边写边读、真实的写盘失败、补封存、旁路和参数错误 | `dotnet.net10.0.*`、`dotnet.net48.*` |
 | 代码与规范写成了同一个错误 | 只凭规范写成的 Python 实现与本库互读对方的文件；同一批不成立的定义和随机改写的文件，两边须得出相同结论 | `reference.cross.*` |
 | 内存越界 | 全部测试另用 AddressSanitizer 与 UndefinedBehaviorSanitizer 跑一遍 | `-DUSS_SANITIZE=ON` |
 

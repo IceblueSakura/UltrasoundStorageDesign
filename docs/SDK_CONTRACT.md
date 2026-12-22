@@ -14,9 +14,9 @@
 <a id="scope-matrix"></a>
 ## 1. 范围
 
-| 已在 `uss_core.h` | 之后 |
+| 已在 `uss_core.h` 与 `.NET` 绑定 | 之后 |
 |---|---|
-| 主文件与旁路的写入、封存；三种打开方式；波形、列、派生图读取；按网格查找；核验与补封存 | `uss_views.h`（第二批）；`.NET` 绑定（第一批，未开始）；Python 绑定（第三批） |
+| 主文件与旁路的写入、封存；三种打开方式；波形、列、派生图读取；按网格查找；核验与补封存 | `uss_views.h`（第二批）；Python 绑定（第三批） |
 
 <a id="pattern-access"></a>
 ### 不认识或不成立的采集类型
@@ -132,7 +132,7 @@ uss_core_writer_close(writer);
 - 支持 Linux 与 Windows x64 的本地文件系统。网络共享盘上的写入不在支持范围。
 - 路径是 UTF-8。Windows 上读写双方都允许共享读、写和删除。
 
-Windows 版目前由 MinGW 交叉编译，同一套核心测试在 Wine 中通过，尚未在真实 Windows 上验证。
+Windows 版目前由 MinGW 交叉编译，同一套核心测试与 `net10.0` 绑定测试在 Wine 中通过，尚未在真实 Windows 与 .NET Framework 上验证。
 
 ---
 
@@ -144,7 +144,19 @@ Windows 版目前由 MinGW 交叉编译，同一套核心测试在 Wine 中通�
 - 发行基线：Linux 用较低 glibc 的构建环境，尚未配置。Windows 的 `uss.dll` 只依赖 Windows 10 起系统自带的 UCRT，不带其他运行库。
 
 <a id="bindings-cli"></a>
-**.NET**（`net10.0` 与 `net48`，x64）：安全句柄、指针加 64 位长度的重载和便利重载、错误码对应的异常。封装层自身失败时仍须能查到已落盘帧数。
+**.NET**（`Uss.Core`，`net10.0` 与 `net48`，x64）与 C 接口逐项对应，行为相同，只有下列差别：
+
+| 类型 | 说明 |
+|---|---|
+| `UssWriter`、`UssReader`、`UssFile` | 句柄随 `Dispose` 释放。释放写者不等于封存 |
+| `UssInput` | 地址加 64 位长度，不复制，供已有固定缓冲的调用方使用 |
+| `UssArray` | 包装数组或 `Memory<T>`，调用期间自动固定 |
+| `ReadWaves<T>` 等 | 核对 `T` 与文件中的类型一致；用 `byte` 可按原始字节读取 |
+| `UssException` | `Status` 与 C 错误码同值；`IsCorruption` 只在文件内容有误时为真。参数错误另抛 `ArgumentException` |
+
+能否释放原始数据只看 `UssWriter.Progress.CommittedFrames`。它在写入失败、抛出异常乃至 `Dispose` 之后都可以查询。
+
+绑定按名称 `uss` 加载本机库，须把 `uss.dll` 或 `libuss.so` 放在程序目录或系统搜索路径中。NuGet 包尚未制作。
 
 **`uss-cli`**
 

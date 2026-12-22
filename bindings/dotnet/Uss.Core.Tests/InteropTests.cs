@@ -1,0 +1,72 @@
+using System;
+using System.IO;
+
+namespace Uss.Tests;
+
+/// <summary>
+/// 与其他实现写的文件互读，以及参数错误的表现。
+/// </summary>
+internal static class InteropTests
+{
+    /// <summary>独立参考实现写的样例全部通过核验。</summary>
+    /// <param name="directory">样例目录。</param>
+    internal static void Fixtures(string directory)
+    {
+        string[] files = Directory.GetFiles(directory, "*.uss");
+        Check.That(files.Length >= 7, "样例目录不完整：" + directory);
+        foreach (string path in files)
+        {
+            bool live = Path.GetFileName(path) == "live.uss";
+            if (live)
+            {
+                Check.Fails(UssStatus.NotSealed, () => UssFile.Verify(path), "未封存的样例");
+            }
+            Check.That(UssFile.Verify(path, live ? UssOpenIntent.RecoverReadOnly : UssOpenIntent.SealedOnly).Passed, path);
+        }
+        using UssReader reader = UssReader.Open(Path.Combine(directory, "single.uss"));
+        Check.Equal(new Guid("018f0000-0000-7000-8000-000000000001"), reader.GetFileInfo().FileUuid, "样例的文件标识");
+        Check.Equal("0.1.0", UssFile.LibraryVersion, "本机库版本");
+    }
+
+    /// <summary>不成立的参数得到明确的异常，而且不影响之后的调用。</summary>
+    internal static void Arguments()
+    {
+        using var file = new TempFile();
+        var sample = new Sample(10, 7);
+        Check.Fails(UssStatus.FileNotFound, () => UssReader.Open(file.Path).Dispose(), "文件不存在");
+        Check.Throws<ArgumentNullException>(() => UssReader.Open(null!), "空路径");
+        Check.Throws<ArgumentException>(() => UssReader.Open("a\0b"), "路径含空字符");
+        Check.Throws<ArgumentException>(() => UssReader.Open("a\uD800b"), "不成对的代理字符");
+        UssWriter writer = UssWriter.Create(file.Path);
+        Check.Fails(UssStatus.AlreadyExists, () => UssWriter.Create(file.Path).Dispose(), "文件已存在");
+        UssException bad = Check.Throws<UssException>(() => writer.BeginScan(new UssScanOptions(Sample.PublicJson("S1").Replace("\"full_wave\"", "\"半波\""), Sample.PatternJson)), "不成立的定义");
+        Check.Equal(UssStatus.InvalidDefinition, bad.Status, "不成立的定义");
+        Check.That(bad.Message.Contains("retention"), "说明应指出字段：" + bad.Message);
+        Check.Throws<ArgumentOutOfRangeException>(() => writer.BeginScan(new UssScanOptions(Sample.PublicJson("S1"), Sample.PatternJson) { ShardBytes = -1 }), "负的分块参数");
+        writer.BeginScan(Sample.Options());
+        Check.Throws<ArgumentOutOfRangeException>(() => writer.Append(-1, sample.Groups(0, 1), sample.Columns(0, 1)), "负的帧数");
+        Check.Throws<ArgumentNullException>(() => writer.Append(1, null!, sample.Columns(0, 1)), "没有波形");
+        Check.Throws<ArgumentException>(() => writer.Append(1, [null!, null!], sample.Columns(0, 1)), "空的一项");
+        Check.Fails(UssStatus.InvalidArgument, () => writer.Append(2, sample.Groups(0, 1), sample.Columns(0, 1)), "长度与帧数不符");
+        Check.Equal(0L, writer.Progress.AcceptedFrames, "被拒绝的批次没有接收");
+        sample.AppendTo(writer, 0, 10);
+        writer.CompleteScan();
+        writer.Seal();
+        writer.Dispose();
+        writer.Dispose();
+        Check.Throws<ObjectDisposedException>(writer.Flush, "释放后写入");
+
+        UssReader reader = UssReader.Open(file.Path);
+        Check.Throws<ArgumentException>(() => reader.ReadWaves<ushort>(new UssWaveRequest(0, 0, 0, 10), new ushort[10 * Sample.Streams * Sample.Samples]), "元素宽度相同但类型不符");
+        Check.Throws<ArgumentException>(() => reader.ReadColumn<double>(0, 0, 0, 10, new double[10]), "列类型不符");
+        Check.Throws<ArgumentOutOfRangeException>(() => reader.GetScanInfo(-1), "负的序号");
+        Check.Fails(UssStatus.NotFound, () => reader.GetScanInfo(5), "没有这个 Scan");
+        Check.Fails(UssStatus.NotFound, () => reader.FindColumn(0, "没有"), "没有这一列");
+        Check.Fails(UssStatus.OutOfRange, () => reader.ReadWaves<short>(new UssWaveRequest(0, 0, 5, 10), new short[10 * Sample.Streams * Sample.Samples]), "帧范围越界");
+        Check.Fails(UssStatus.InvalidArgument, () => reader.ReadWaves<short>(new UssWaveRequest(0, 0, 0, 10), new short[3]), "目标长度不符");
+        Check.Throws<ArgumentException>(() => reader.QueryCells(0, [1], [1, 2]), "上下限个数不同");
+        sample.Matches(reader, 10);
+        reader.Dispose();
+        Check.Throws<ObjectDisposedException>(() => reader.GetFileInfo(), "释放后读取");
+    }
+}
