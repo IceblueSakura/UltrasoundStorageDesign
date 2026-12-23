@@ -1,6 +1,6 @@
-# USS 原生单文件二进制格式规范（Wire Format 1.0-draft r2）
+# USS 文件格式规范（格式 0.1）
 
-状态：`1.0-draft r2`，未冻结。逻辑语义归 [DATA_SPEC.md](DATA_SPEC.md)，调用语义归 [SDK_CONTRACT.md](SDK_CONTRACT.md)。r2 与此前同名草案不兼容，改动理由见 [ADR-0035](decisions/0035-every-commit-is-durable.md)～[ADR-0039](decisions/0039-delta-bitshuffle-filter.md)。
+格式未冻结：`1.0` 之前每次不兼容的改动都增加次版本号，读端只接受与自己完全相同的版本。数据含义见 [DATA_SPEC](DATA_SPEC.md)，调用方式见 [SDK_CONTRACT](SDK_CONTRACT.md)，理由见[设计决定](DECISIONS.md)。
 
 本文的目标是让另一方只凭这份文件就能写出读取程序。仍未完整定义的部分在标题注明“编码待定”。
 
@@ -39,8 +39,8 @@
 | 偏移 | 类型 | 字段 | 含义 |
 |---:|---|---|---|
 | 0 | `u8[8]` | `magic` | `"USSF0001"` |
-| 8 | `u16` | `format_major` | `1` |
-| 10 | `u16` | `format_minor` | `0` |
+| 8 | `u16` | `format_major` | `0` |
+| 10 | `u16` | `format_minor` | `1` |
 | 12 | `u8` | `file_role` | `1` 采集主文件，`2` 旁路 |
 | 13 | `u8` | `lifecycle` | `0` 写入中，`1` 已封存，`2` 带失败标记封存 |
 | 14 | `u16` | 保留 | |
@@ -63,7 +63,7 @@
 
 **选槽**：分别检查两个槽的魔数、摘要、`commit_seq >= 1`、槽位与序号相符，取通过者中 `commit_seq` 最大的一个。都不通过，或两者的 `file_uuid` 不同，则报头部损坏；对正在写入的文件，读端先重读几次再下结论，因为可能恰好读到正在改写的槽。
 
-选定后依次核对主版本、必要能力位、角色和打开意图。主文件的 `source_file_uuid` 为全 0，旁路的不为 0；`failure_code` 只有 `lifecycle = 2` 时才可以不为 0。普通打开只接受 `lifecycle` 为 1 或 2；边写边读和只读恢复另接受 0。**选定槽指向的根损坏，或 `committed_file_size` 超过物理长度时报错，不改用另一个槽**：每次提交都先落盘再发布，这两种情形只能是介质损坏、截断或外部改写，悄悄退回旧提交会丢掉已经确认的数据。
+选定后依次核对版本、必要能力位、角色和打开意图。主、次版本都须与读端相同，否则拒绝打开，不解释其余内容。主文件的 `source_file_uuid` 为全 0，旁路的不为 0；`failure_code` 只有 `lifecycle = 2` 时才可以不为 0。普通打开只接受 `lifecycle` 为 1 或 2；边写边读和只读恢复另接受 0。**选定槽指向的根损坏，或 `committed_file_size` 超过物理长度时报错，不改用另一个槽**：每次提交都先落盘再发布，这两种情形只能是介质损坏、截断或外部改写，悄悄退回旧提交会丢掉已经确认的数据。
 
 封存后两个槽都带封存标记并指向同一个根。只剩一个可用时照常打开，但核验报告须提示头部已失去冗余。
 
@@ -99,7 +99,7 @@
 | `0x0031` | `COLUMN_ZONE` | [§7](#column-zone)，`flags bit 0 = 1` |
 | `0x0040` | `RASTER` | 派生图，[§8.2](#snapshot-record)，`flags bit 0 = 1` |
 | `0x0050` | `ROOT` | [§8.1](#acquisition-directory) |
-| `0x0052` | `INDEX_PAGE` | [§8.1](#acquisition-directory) |
+| `0x0051` | `INDEX_PAGE` | [§8.1](#acquisition-directory) |
 
 分段校验的 Record 由目录叶项给出头段摘要，头段再给出每个数据段的摘要，因此读一小段不必先读完整条。
 
@@ -457,8 +457,7 @@ Shard 头：`scan_index u32`、`group_index u16`、`codec u8`、`elem_size u8`�
 | 3 | `SCAN_DEF` | `scan` | `n_frames u64`、`storage_state u8`（0 活动、1 完成、2 已取消）、`end_status u8`（0 进行中、1 正常、2 用户提前、3 故障、4 空段取消）、保留 `u16`、`end_reason_code i32` |
 | 4 | `WAVE_SHARD` | `group`、`scan`、`ordinal` = 起始帧 | `frame_count u32`、`head_len u32`、`head_xxh3 u64` |
 | 5 | `COLUMN_ZONE` | `scan`、`ordinal` = 起始帧 | 同上三项，再接统计：`flags u32`、保留 `u32`、`time_min i64`、`time_max i64`、`cell_min i32[3]`、`cell_max i32[3]`、`xyz_min f32[3]`、`xyz_max f32[3]`，共 88 字节 |
-| 6 | 保留 | | 曾用于排序格索引，见 [ADR-0038](decisions/0038-no-persisted-cell-index.md) |
-| 7 | `RASTER` | `ordinal` = 派生图序号 | 保留 `u32`、`head_len u32`、`head_xxh3 u64` |
+| 6 | `RASTER` | `ordinal` = 派生图序号 | 保留 `u32`、`head_len u32`、`head_xxh3 u64` |
 
 Scan 状态只有以下组合，`active_scan` 指向唯一的活动 Scan：
 
@@ -519,8 +518,10 @@ Scan 状态只有以下组合，`active_scan` 指向唯一的活动 Scan：
 | `source_frame` | `u64` | 来源帧号，没有来源为全 1 |
 | `source_stream` | `u32` | 来源的全局流号 `k`，没有来源为全 1 |
 | `source_scan` | `u32` | 来源 Scan 序号，没有来源为全 1。来源 Scan 多于一个，且某个 `value` 平面有 `source_frame` 或 `source_stream` 时，该平面必须有它 |
-| `source_flags` | `u8` | `bit 0` 可追溯到波形、`bit 1` 多候选中选出、`bit 2` 由多来源合成 |
+| `source_flags` | `u8` | `bit 0` 可追溯到波形、`bit 1` 多候选中选出、`bit 2` 由多来源合成，其他位为 0 |
 | `coord` | `f32`、`f64`、`i32` | 仅 `points`，1～3 个分量 |
+
+`status` 与 `source_flags` 出现表外的值、`source_scan` 不在 `source_scans` 之内（全 1 除外），都是错误，写端拒绝，核验报告。`source_frame` 与 `source_stream` 指向主文件，单凭旁路无法核对。
 
 每个平面按 `tile_height × tile_width` 切开，边缘瓦片取实际剩余大小；瓦片内按 `[分量, 行, 列]` 排列，`R` 为一个分量的元素数，编码同 [§6.1](#waveform-shards)，单瓦片不超过 16 MiB。瓦片表没有编号，**第 `i` 项的含义由次序决定**：先按平面次序，再按瓦片行、瓦片列；`tile_count` 必须等于平面数乘以瓦片行数乘以瓦片列数；乘积可能超出 64 位，应先用头段上限约束再相乘。瓦片数据按同一次序存放，互不重叠。
 
@@ -531,7 +532,7 @@ Scan 状态只有以下组合，`active_scan` 指向唯一的活动 Scan：
 
 配对时核对 `source_file_uuid`；`optional_features bit 0` 置位时，还要求 `source_root_xxh3` 等于主文件封存后的 `root_xxh3`。写端在新建和封存旁路时，若主文件已经封存就填写这两项；否则留空，只按文件标识配对。正常封存时读不到主文件应当报错；带失败标记封存以保住内容为先，可以留空；事后补封存没有主文件可读，只沿用已有的值。派生图的身份是 `(所在文件的 file_uuid, raster_id)`。旁路里可以有多张，调用方须明确指定，读端不按时间或挂载顺序代选。
 
-主文件封存后不再改变任何字节。在主文件尾部追加派生图、锁档和精简副本已推迟，见 [ADR-0037](decisions/0037-one-container-one-directory.md)；届时以新的必要能力位引入。
+主文件封存后不再改变任何字节。
 
 ---
 
@@ -558,7 +559,7 @@ Scan 状态只有以下组合，`active_scan` 指向唯一的活动 Scan：
 
 **封存**只改头部：依次执行两次第 3、4 步，两个槽都写成 `lifecycle = 1`，序号各加 1，根和 `committed_file_size` 不变。两个槽都带封存标记后，任一槽损坏都不会让文件退回“写入中”。此前若有未提交内容，先照常提交。要求没有活动 Scan，且至少一个 Scan 已完成。
 
-**带失败标记封存**的写法相同，`lifecycle = 2` 并写明错误码，要求至少有一帧已提交；活动 Scan 保持未完成。它不追加任何数据，因此磁盘写满后仍可能成功。上一次提交结果未知时不能直接执行，须关闭后走事后补封存。
+**带失败标记封存**的写法相同，`lifecycle = 2` 并写明错误码。主文件至少要有一帧已提交，旁路至少要有一张派生图；活动 Scan 保持未完成。它不追加任何数据，因此磁盘写满后仍可能成功。上一次提交结果未知时不能直接执行，须关闭后走事后补封存。
 
 <a id="reopen-recovery"></a>
 **只读恢复**固定一个提交，不改动文件。逐 Scan 报告：
@@ -571,7 +572,7 @@ Scan 状态只有以下组合，`active_scan` 指向唯一的活动 Scan：
 
 坏块不改写成缺失，质量告警不缩短前缀，不支持的 Pattern 单独报告。
 
-**事后补封存**只用于没有写者、且至少有一帧已提交的未封存文件：取得写者锁，重读两个槽，沿目录核对全部页、定义、Shard 与列区的头段；**把选中的槽原样重写一遍并同步**，再按失败标记封存。选中的槽可能只在系统缓存里，直接覆盖另一个槽，断电后两个槽就都不可用；只同步而不重写也不够，因为同步曾经报错的页会被系统当作已经写好，不再补写。
+**事后补封存**只用于没有写者、且已有内容提交的未封存文件，对内容的要求与带失败标记封存相同：取得写者锁，重读两个槽，沿目录核对全部页、定义、Shard 与列区的头段；**把选中的槽原样重写一遍并同步**，再按失败标记封存。选中的槽可能只在系统缓存里，直接覆盖另一个槽，断电后两个槽就都不可用；只同步而不重写也不够，因为同步曾经报错的页会被系统当作已经写好，不再补写。
 
 已封存的文件也可以执行：核对两个槽后重写选中的槽，再补齐或重写另一个槽，封存状态与错误码不变。因此补封存中途报错或中断后，重复执行即可。物理文件可以比 `committed_file_size` 长，多出的部分没有发布过，读端忽略，补封存也不必截掉它。
 

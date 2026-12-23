@@ -23,7 +23,7 @@
 
 | 情况 | 行为 |
 |---|---|
-| 未知主版本或必要能力位 | 打开失败 |
+| 格式版本与本库不同，或不认识的必要能力位 | 打开失败 |
 | 本库不认识该采集类型 | `pattern_check = NOT_CHECKED`；波形、列、JSON 照常读取 |
 | 认识，但专属定义不成立 | `pattern_check = INVALID`；波形和列照常读取，核验报告不通过 |
 | 缺标定或坐标依据 | 原始数据照常读取，对应换算不可用；不用 0 或单位矩阵代替 |
@@ -113,14 +113,16 @@ uss_core_writer_close(writer);
 - **派生图**：`read_plane` 读任意矩形。`match_sidecar` 核对旁路属于当前主文件。
 - **定义**：`json` 导出原样保存的 JSON，包括不认识的键。
 
-**失败时缓冲不变**：默认先在内部凑齐全部结果再复制。结果大于 `staging_budget`（默认 128 MiB）时返回 `USS_ERR_EXCEEDS_STAGING_BUDGET`，可以分批读，或者用 `USS_READ_STREAMING_NO_ROLLBACK` 直接写入；后者中途报错时整次结果作废。预算之外另需读盘与解码内存，约 8 MiB 加一个子块。见 [ADR-0029](decisions/0029-push-delivery-modes.md)。
+**失败时缓冲不变**：默认先在内部凑齐全部结果再复制。结果大于 `staging_budget`（默认 128 MiB）时返回 `USS_ERR_EXCEEDS_STAGING_BUDGET`，可以分批读，或者用 `USS_READ_STREAMING_NO_ROLLBACK` 直接写入；后者中途报错时整次结果作废。预算之外另需读盘与解码内存，约 8 MiB 加一个子块。`read_column` 与 `read_plane` 没有预算参数，暂存与结果一样大，结果很大时请分段读。理由见[设计决定](DECISIONS.md#atomic-read)。
 
 <a id="raw-batch"></a>
-**压缩块直读**：推迟，见 [ADR-0040](decisions/0040-json-definitions-and-commit-watermark.md)。子块表已按显卡可直接使用的布局定义，以后增加接口不改格式。
+**压缩块直读**：推迟，见 [D-06](DECISION_DIRECTIONS.md#pattern-write)。子块表已按显卡可直接使用的布局定义，以后增加接口不改格式。
 
 **损坏或来历不明的文件**：文件里声明的数量和尺寸先与实际内容核对，再用来分配内存或循环，不符时返回 `CORRUPT_*`。合法文件仍可能很大：一个高度压缩的列区最多解开为 1 GiB，读它需要约两倍的临时内存；内存不足时返回 `USS_ERR_OUT_OF_MEMORY`，不代表文件损坏。
 
-**核验**：`uss_core_verify_file` 返回 `USS_OK` 只表示检查已执行，是否通过看报告。报告是 JSON，列出每个 Scan 声明的帧数、从头连续验通的帧数、首个阻断点、专属定义是否检查过，以及错误和提示；错误达到 1000 个就停止检查，并在提示里说明。
+**核验**：`uss_core_verify_file` 返回 `USS_OK` 只表示检查已执行，是否通过看报告。报告是 JSON，列出每个 Scan 声明的帧数、从头连续验通的帧数、首个阻断点、专属定义是否检查过，以及错误和提示；错误达到 1000 个就停止检查，并在提示里说明。磁盘读取出错或内存不足时核验中止，返回对应的错误而不出报告：这时还不知道文件是否完好。
+
+核验要读完整个文件，112 GB 实测约 6 分钟（[测量条件](DESIGN.md#performance)）。选项里可以给出进度回调，它在调用核验的线程上执行，约每 50 毫秒一次；返回非 0 就取消，核验以 `USS_ERR_CANCELLED` 结束，不给报告。只想确认结构时用 `USS_VERIFY_STRUCTURE_ONLY`，它不读波形与列数据。
 
 ---
 
@@ -130,9 +132,9 @@ uss_core_writer_close(writer);
 - 同一句柄不能同时用于多个线程。并行读取时每个线程各开一个读者，它们之间没有共享锁。
 - 写者用文件末端一个字节的排他锁互斥，同一进程内重复打开也会被拒绝。锁随句柄关闭或进程结束释放。读者不加锁。
 - 支持 Linux 与 Windows x64 的本地文件系统。网络共享盘上的写入不在支持范围。
-- 路径是 UTF-8。Windows 上读写双方都允许共享读、写和删除。
+- 路径是 UTF-8。Windows 上读写双方都允许共享读、写和删除，完整路径可以超过 260 个字符。
 
-Windows 版目前由 MinGW 交叉编译，同一套核心测试与 `net10.0` 绑定测试在 Wine 中通过，尚未在真实 Windows 与 .NET Framework 上验证。
+Windows 版在 Wine 中通过了同一套核心测试与 `net10.0` 绑定测试，尚未在真实 Windows 与 .NET Framework 上验证。
 
 ---
 
@@ -140,8 +142,21 @@ Windows 版目前由 MinGW 交叉编译，同一套核心测试与 `net10.0` 绑
 ## 5. 构建、绑定与命令行
 
 - C++20 实现，发行一个共享库（`libuss.so`、`uss.dll`），只导出 `uss_core_*`。`uss_views` 加入后只能包含 `uss_core.h`，由构建保证。
-- 第三方依赖只有 LZ4、Zstd、xxHash 和 yyjson，发行包静态链接。不依赖 HDF5、Vulkan 或 CUDA。
-- 发行基线：Linux 用较低 glibc 的构建环境，尚未配置。Windows 的 `uss.dll` 只依赖 Windows 10 起系统自带的 UCRT，不带其他运行库。
+- 第三方依赖只有 LZ4、Zstd、xxHash 和 yyjson，发行包静态链接。
+
+<a id="release-package"></a>
+**发行包**：`nix build .#uss-release` 生成下列文件和 `SHA256SUMS`。尚未发布到任何网站，由使用者自行构建或拷贝。
+
+| 文件 | 内容 | 运行条件 |
+|---|---|---|
+| `uss-<版本>-linux-x64.tar.gz` | `libuss.so`、`uss-cli`、头文件、CMake 与 pkg-config 配置、许可证 | glibc 2.27 起（Ubuntu 18.04、Debian 10、RHEL 8 及以后） |
+| `uss-<版本>-win-x64.zip` | `uss.dll`、`uss-cli.exe`、头文件、导入库（MSVC 与 MinGW）、CMake 配置、许可证 | Windows 10 起，只用系统自带的 UCRT |
+| `uss-<版本>-symbols-*` | 对应的调试信息 | |
+| `Uss.Core.<版本>.nupkg` | `net10.0` 与 `net48` 程序集，两个平台的本机库 | 64 位进程 |
+
+用法见 [`examples/`](../examples/)：C 程序用 `find_package(uss)` 或 `pkg-config uss`，.NET 项目把 `.nupkg` 所在目录加为包来源后引用 `Uss.Core`。`tools/check-package.sh` 用打好的包编译并运行这些示例。
+
+**从源码构建**：依赖默认取系统已安装的；`-DUSS_BUNDLED_DEPS=ON` 改为按 `cmake/dependencies.json` 下载固定版本并静态链接，MSVC 默认如此。不能联网时把源码包放进一个目录，用 `-DUSS_DEPS_DIR=<目录>` 指定。
 
 <a id="bindings-cli"></a>
 **.NET**（`Uss.Core`，`net10.0` 与 `net48`，x64）与 C 接口逐项对应，行为相同，只有下列差别：
@@ -156,7 +171,9 @@ Windows 版目前由 MinGW 交叉编译，同一套核心测试与 `net10.0` 绑
 
 能否释放原始数据只看 `UssWriter.Progress.CommittedFrames`。它在写入失败、抛出异常乃至 `Dispose` 之后都可以查询。
 
-绑定按名称 `uss` 加载本机库，须把 `uss.dll` 或 `libuss.so` 放在程序目录或系统搜索路径中。NuGet 包尚未制作。
+本机库随 NuGet 包一起部署，`net48` 项目由包把 `uss.dll` 复制到输出目录。.NET Framework 程序请把 `PlatformTarget` 设为 `x64`；按 32 位编译时直接报错。第一次调用时核对进程是 64 位、本机库的 `主.次` 版本与程序集一致，不符就抛出异常。
+
+`UssFile.Verify` 可带 `IProgress<UssVerifyProgress>` 与 `CancellationToken`，取消时抛出 `OperationCanceledException`。
 
 **`uss-cli`**
 
@@ -166,6 +183,7 @@ Windows 版目前由 MinGW 交叉编译，同一套核心测试与 `net10.0` 绑
 | `verify <文件> [--structure-only]` | 核验已封存文件，输出 JSON 报告 |
 | `recover <文件> [--structure-only]` | 只读诊断未封存文件 |
 | `recover <文件> --repair-seal <错误码>` | 没有写者时补上失败封存，会修改头部；已封存的文件只补齐备用头部 |
+| `--version` | 显示库的版本 |
 
 退出码：0 通过，1 核验未通过，2 用法或读写错误。
 
@@ -174,10 +192,13 @@ Windows 版目前由 MinGW 交叉编译，同一套核心测试与 `net10.0` 绑
 <a id="versioning"></a>
 ## 6. 版本
 
+项目尚未发布，格式和接口都可能不兼容地改变。当前版本写出的文件只用于开发和测试，不保证以后能读。
+
 | 对象 | 规则 |
 |---|---|
-| 文件格式 `主.次` | 主版本不同则拒绝。同一主版本新增内容必须占用必要能力位，或是旧读端可以忽略的可选内容 |
+| 文件格式 `主.次` | 读端只接受与自己完全相同的版本。`uss_file_info` 给出文件的格式版本和写入库版本 |
 | 采集类型 `主.次` | 主版本相同即可解释，忽略不认识的可选键；主版本不同按不认识处理。改分块或压缩不改变它 |
-| 库版本 | 语义化版本。`0.x` 可以改接口；`1.0` 起冻结头文件和导出符号 |
+| 库 | 语义化版本。`0.x` 的每个次版本都可能改接口，Linux 的共享库名带 `0.次`，不同次版本不会混用 |
+| 选项与输出结构 | 开头的 `struct_size` 填 `sizeof`，与库不一致就返回 `USS_ERR_INVALID_ARGUMENT`，说明头文件和库不配套 |
 
-格式与接口在 `1.0` 之前都可能不兼容地改变。当前版本写出的文件只用于开发和测试，不保证以后能读。
+`1.0` 时冻结格式、头文件和导出符号，并确定以后的兼容规则，条件见[待决清单](DECISION_DIRECTIONS.md#freeze-review)。
