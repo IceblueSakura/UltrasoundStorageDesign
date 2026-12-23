@@ -98,8 +98,14 @@ TEST_SUITE("definition") {
         CHECK(right);
     }
 
-    TEST_CASE("嵌套过深的 JSON 被拒绝") {
-        std::string deep = R"({"a":)" + std::string(100, '[') + std::string(100, ']') + "}";
-        CHECK(status_of([&] { check_container_meta(deep, USS_ERR_INVALID_DEFINITION); }) == USS_ERR_INVALID_DEFINITION);
+    TEST_CASE("JSON 最多嵌套 64 层，只数对象和数组") {
+        auto status = [](int levels, const std::string &innermost) {
+            const std::string json = R"({"a":)" + std::string(std::size_t(levels - 1), '[') + innermost + std::string(std::size_t(levels - 1), ']') + "}";
+            return status_of([&] { check_container_meta(json, USS_ERR_INVALID_DEFINITION); });
+        };
+        for (const char *innermost : {"", "1"}) {
+            CHECK(status(64, innermost) == USS_OK);
+            CHECK(status(65, innermost) == USS_ERR_INVALID_DEFINITION);
+        }
     }
 }

@@ -20,10 +20,14 @@ namespace uss {
 
 #ifdef USS_TESTING
 std::function<void(IoOp, u64, ByteView)> test_io_hook;
+std::function<void(u64, u64)> test_read_hook;
 #  define USS_IO_HOOK(op, off, data) \
       do { if (test_io_hook) test_io_hook(op, off, data); } while (0)
+#  define USS_READ_HOOK(off, len) \
+      do { if (test_read_hook) test_read_hook(off, len); } while (0)
 #else
 #  define USS_IO_HOOK(op, off, data) ((void)0)
+#  define USS_READ_HOOK(off, len) ((void)0)
 #endif
 
 namespace {
@@ -35,7 +39,7 @@ constexpr u64 kMaxChunk = 1ull << 30;
     uss_status s = USS_ERR_IO;
     if (code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS) s = USS_ERR_ALREADY_EXISTS;
     else if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) s = USS_ERR_FILE_NOT_FOUND;
-    else if (code == ERROR_DISK_FULL || code == ERROR_HANDLE_DISK_FULL) s = USS_ERR_NO_SPACE;
+    else if (code == ERROR_DISK_FULL || code == ERROR_HANDLE_DISK_FULL || code == ERROR_DISK_QUOTA_EXCEEDED) s = USS_ERR_NO_SPACE;
     fail(s, std::string(what) + "失败，系统错误码 " + std::to_string(code));
 }
 HANDLE native(std::intptr_t h) { return reinterpret_cast<HANDLE>(h); }
@@ -106,6 +110,7 @@ template <class Issue> DWORD wait_io(HANDLE h, u64 offset, DWORD &done, Issue is
 }
 } // namespace
 void File::read_exact(u64 offset, void *dst, u64 len) const {
+    USS_READ_HOOK(offset, len);
     auto *p = static_cast<u8 *>(dst);
     while (len) {
         DWORD want = DWORD(std::min(len, kMaxChunk));
@@ -170,6 +175,7 @@ u64 File::size() const {
     return u64(st.st_size);
 }
 void File::read_exact(u64 offset, void *dst, u64 len) const {
+    USS_READ_HOOK(offset, len);
     auto *p = static_cast<u8 *>(dst);
     while (len) {
         ssize_t n = ::pread(int(handle_), p, std::min(len, kMaxChunk), off_t(offset));

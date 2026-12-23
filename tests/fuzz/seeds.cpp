@@ -106,7 +106,7 @@ int main(int argc, char **argv) {
     save_text("region", 1, kRegionJson);
     save_text("group", 2, kGroupJson);
     save_text("raster", 3, kRasterJson);
-    save_text("meta", 4, R"({"producer":{"system_name":"t"},"utc_anchor":{"utc_ns":1,"mono_ns":2}})");
+    save_text("meta", 4, R"({"producer":{"system_name":"t"},"time_anchor":{"utc_ns":1,"mono_ns":2}})");
     for (u8 c = 0; c < 5; ++c)
         for (u8 e = 0; e < 4; ++e) {
             static constexpr u8 codecs[] = {kCodecNone, kCodecBitLz4, kCodecBitZstd, kCodecDeltaLz4, kCodecDeltaZstd};

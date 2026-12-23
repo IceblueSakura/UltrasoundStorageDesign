@@ -293,7 +293,7 @@ typedef enum uss_json_kind {
     USS_JSON_REGION = 3, USS_JSON_SCAN_GROUP = 4, USS_JSON_RASTER = 5
 } uss_json_kind;
 
-/* 导出原样保存的 JSON。buffer 为 NULL 时只返回长度。 */
+/* 导出原样保存的 JSON，结果不以 0 结尾。buffer 为 NULL 时只返回长度。 */
 USS_API uss_status uss_core_reader_json(uss_reader *reader, uint32_t kind, uint32_t index, char *buffer, uint64_t capacity, uint64_t *out_len);
 
 enum {
@@ -399,7 +399,8 @@ typedef struct uss_verify_options {
 
 /*
  * 逐项核对所选提交，发现损坏时继续检查其他 Scan，结果写入报告。options 为 NULL 时完整核验已封存的文件。
- * 返回 USS_OK 表示核验已执行，是否通过看 uss_core_report_passed。
+ * 返回 USS_OK 表示核验已执行，是否通过看 uss_core_report_passed。磁盘读取出错或内存不足时核验中止并返回
+ * 相应的错误，不生成报告：这时还不知道文件是否完好。
  */
 USS_API uss_status uss_core_verify_file(const char *path, const uss_verify_options *options, uss_report **out);
 USS_API int32_t uss_core_report_passed(const uss_report *report);

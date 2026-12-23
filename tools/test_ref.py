@@ -532,7 +532,7 @@ COUNTS = {"entry_count": (88, "Q"), "n_regions": (96, "I"), "n_scan_groups": (10
 def test_declared_counts(tmp):
     """计数字段写成离谱的值并重算摘要：应当报格式错误，不能按它分配内存。
 
-    曾有一次随机改写把 n_regions 改成 2147483648，核对时据此建列表，吃光了整台机器的内存。
+    例如 n_regions 被改成 2147483648 时，若核对时按它建列表，会耗尽整台机器的内存。
     """
     path, total = tmp / "x.uss", 0
 

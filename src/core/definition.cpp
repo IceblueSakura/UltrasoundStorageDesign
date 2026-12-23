@@ -110,8 +110,10 @@ private:
     uss_status err_;
 };
 
+// depth 是外面已有的层数；只有对象和数组算一层，标量不算。
 void check_tree(yyjson_val *v, int depth, uss_status err, const char *what) {
-    if (depth > kMaxDepth) fail(err, std::string(what) + "：JSON 嵌套过深");
+    if (!yyjson_is_ctn(v)) return;
+    if (++depth > kMaxDepth) fail(err, std::string(what) + "：JSON 嵌套过深");
     std::size_t i, n;
     yyjson_val *k, *x;
     if (yyjson_is_obj(v)) {
@@ -119,10 +121,10 @@ void check_tree(yyjson_val *v, int depth, uss_status err, const char *what) {
         yyjson_obj_foreach(v, i, n, k, x) {
             std::string_view key(yyjson_get_str(k), yyjson_get_len(k));
             if (!seen.insert(key).second) fail(err, std::string(what) + "：JSON 有重复键 \"" + std::string(key) + "\"");
-            check_tree(x, depth + 1, err, what);
+            check_tree(x, depth, err, what);
         }
-    } else if (yyjson_is_arr(v)) {
-        yyjson_arr_foreach(v, i, n, x) check_tree(x, depth + 1, err, what);
+    } else {
+        yyjson_arr_foreach(v, i, n, x) check_tree(x, depth, err, what);
     }
 }
 
@@ -134,7 +136,7 @@ Doc parse(std::string_view json, uss_status err, const char *what) {
     if (!d) fail(err, std::string(what) + "：JSON 第 " + std::to_string(e.pos) + " 字节处有误，" + e.msg);
     yyjson_val *root = yyjson_doc_get_root(d.get());
     if (!yyjson_is_obj(root)) fail(err, std::string(what) + "：JSON 顶层应为对象");
-    check_tree(root, 1, err, what);
+    check_tree(root, 0, err, what);
     return d;
 }
 
@@ -548,7 +550,9 @@ RasterDef parse_raster_definition(std::string_view json, uss_status err) {
         const u32 i = s.req("scan_index").integer(0, UINT32_MAX);
         if (!seen.insert(i).second) s.bad("来源重复");
         d.sources.emplace_back(i, s.req("scan_id").str());
+        d.source_order.push_back(i);
     }
+    std::sort(d.source_order.begin(), d.source_order.end());
     if (d.sources.empty()) r.req("source_scans").bad("至少要有一个来源 Scan");
 
     Node l = r.req("layout");

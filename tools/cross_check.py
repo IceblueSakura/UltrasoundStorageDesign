@@ -20,6 +20,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import uuid
 
 import numpy as np
 
@@ -479,7 +480,7 @@ def part_cli(lib, work, _):
             run(2 if name == "live.uss" else 0, "verify", fx.OUT / name, *flag)
             run(0, "recover", fx.OUT / name, *flag)
     p, path = cases.Patcher(fx.OUT / "live.uss", "recover"), work / "x.uss"
-    p.put(p.root + cases.COUNTS["n_regions"][0], "I", 0x80000000)              # 曾耗尽内存的那个改动
+    p.put(p.root + cases.COUNTS["n_regions"][0], "I", 0x80000000)              # 按它建列表会耗尽内存
     path.write_bytes(p.reseal().buf)
     for command in ("inspect", "recover"):
         run(2, command, path)
@@ -499,6 +500,32 @@ def part_cli(lib, work, _):
     r = ref.RefReader(path)
     r.verify()
     same([r.head["lifecycle"], r.head["failure_code"], r.warnings], [2, 9, []], "补封存后的头部")
+    source, x = fx.OUT / "single.uss", ref.RefReader(fx.OUT / "sidecar.uss").raster(0)
+    side, main_head = {p.name: ref.RefReader(fx.OUT / "sidecar.uss").read_plane(x, p.name) for p in x.grid.planes}, ref.RefReader(source).head
+    w = Writer(lib, path, source=source)                                       # 旁路没有帧，有派生图就可以带失败标记封存
+    w.close()
+    run(2, "recover", path, "--repair-seal", 6)
+    path.unlink()
+    w = Writer(lib, path, source=source)
+    w.raster(x.definition, side)
+    w.close()
+    run(0, "recover", path, "--repair-seal", 6)
+    check_written(lib, path, w, source=source)
+    for rasters, code in ((1, 0), (0, 1)):
+        path.unlink()
+        w = ref.RefWriter(path, uuid.UUID(int=77), source=(main_head["file_uuid"], main_head["root_xxh3"]))
+        if rasters:
+            w.add_raster(x.definition, side)
+            w.seal_with_failure(6)
+        else:
+            w._seal(lifecycle=2, failure_code=6)                               # 不合规：没有任何内容
+        run(code, "verify", path)
+        try:
+            ref.RefReader(path).verify()
+        except ref.UssFormatError:
+            same(rasters, 0, "参考实现拒绝的旁路")
+        else:
+            same(rasters, 1, "参考实现接受的旁路")
     run(2, "verify")
     return f"{len(names)} 个样例、离谱计数、坏位、补封存的退出码都相符"
 

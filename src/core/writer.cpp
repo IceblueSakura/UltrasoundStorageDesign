@@ -259,7 +259,7 @@ u32 Writer::add_raster(std::string_view json, std::span<const uss_input> planes,
     for (std::size_t i = 0; i < planes.size(); ++i) {
         const PlaneDef &p = d.planes[i];
         if (!planes[i].data || planes[i].data_len != checked_mul(cells, u64(p.components) * p.elem_size)) fail(USS_ERR_INVALID_ARGUMENT, "平面“" + p.name + "”的数据长度不符");
-        if (planes[i].valid) fail(USS_ERR_INVALID_ARGUMENT, "派生图用状态平面表示缺失，不接受位图");
+        if (planes[i].valid || planes[i].valid_len) fail(USS_ERR_INVALID_ARGUMENT, "派生图用状态平面表示缺失，不接受位图");
         check_plane_values(d, p, {static_cast<const u8 *>(planes[i].data), std::size_t(planes[i].data_len)}, USS_ERR_INVALID_ARGUMENT);
     }
     for (u32 v = 0; v < d.planes.size(); ++v) {
@@ -356,6 +356,7 @@ void Writer::validate(u64 frames, std::span<const uss_input> groups, std::span<c
     auto check = [&](const uss_input &in, const std::string &name, u64 frame_bytes, u64 slots, bool nullable) {
         auto bad = [&](const char *why) { fail(USS_ERR_INVALID_ARGUMENT, "“" + name + "”" + why); };
         if (in.data_len != checked_mul(frames, frame_bytes) || (!in.data && in.data_len)) bad("的数据长度与帧数不符");
+        if (!in.valid && in.valid_len) bad("给出了位图长度，却没有给出位图");
         if (!in.valid) return;
         if (in.valid_len != checked_mul(frames, row_words(slots) * 4)) bad("的位图长度与帧数不符");
         if (!bitmap_tail_clear(in.valid, frames, slots)) bad("的位图含有越界的位");

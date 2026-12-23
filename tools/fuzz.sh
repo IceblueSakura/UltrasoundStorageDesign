@@ -16,12 +16,15 @@ cmake --build "$build"
 limit=()
 if systemd-run --user --scope -q true 2>/dev/null; then
   limit=(systemd-run --user --scope -q -p "MemoryMax=$((jobs + 2))G" -p MemorySwapMax=0)
+else
+  echo "警告：没有可用的 systemd 用户会话，内存只由程序自己限制" >&2
 fi
 
 status=0
 for target in "${targets[@]}"; do
   mkdir -p "$build/corpus/$target" "$build/findings"
-  options=(-fork="$jobs" -max_total_time="$seconds" -max_len=65536 -timeout=20 -rss_limit_mb=1024 -malloc_limit_mb=256
+  # 多进程方式默认只数超时和内存超限、不报错退出，须关掉。
+  options=(-fork="$jobs" -ignore_ooms=0 -ignore_timeouts=0 -max_total_time="$seconds" -max_len=65536 -timeout=20 -rss_limit_mb=1024 -malloc_limit_mb=256
     -artifact_prefix="$build/findings/$target-")
   [ "$target" != definition ] || options+=(-dict="$build/tests/fuzz/seeds/json.dict")
   echo "== $target：$seconds 秒，$jobs 个进程"

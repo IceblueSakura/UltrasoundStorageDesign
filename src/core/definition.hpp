@@ -2,6 +2,7 @@
 #pragma once
 #include "common.hpp"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <string_view>
@@ -98,12 +99,14 @@ struct PlaneDef {
 struct RasterDef {
     std::string id;
     std::vector<std::pair<u32, std::string>> sources;
+    std::vector<u32> source_order; // 来源的 scan_index，升序
     u32 height = 0, width = 0, tile_height = 0, tile_width = 0;
     std::vector<PlaneDef> planes;
 
     u32 tile_rows() const { return (height - 1) / tile_height + 1; }
     u32 tile_cols() const { return (width - 1) / tile_width + 1; }
     u64 tile_count() const { return u64(planes.size()) * tile_rows() * tile_cols(); }
+    bool has_source(u32 scan) const { return std::binary_search(source_order.begin(), source_order.end(), scan); }
     // 适用于某个数值平面的状态或来源平面。
     std::optional<u32> companion(u32 value_plane, std::string_view role) const;
 };

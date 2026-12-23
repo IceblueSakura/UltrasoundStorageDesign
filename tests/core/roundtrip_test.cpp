@@ -281,6 +281,11 @@ TEST_SUITE("roundtrip") {
         CHECK(rejected([](Input &b) { b.column_valid[0][30] = 0; }) == USS_ERR_INVALID_ARGUMENT);
         CHECK(rejected([](Input &b) { b.wave_valid[0][30] = 0, b.waves[0][30 * 64] = 1; }) == USS_ERR_INVALID_ARGUMENT);
         CHECK(rejected([](Input &b) { b.waves.pop_back(); }) == USS_ERR_INVALID_ARGUMENT);
+        std::vector<uss_input> g, c;
+        for (std::size_t i = 0; i < in.waves.size(); ++i) g.push_back({in.waves[i].data(), 20 * in.def.groups[i].frame_bytes(), nullptr, 0});
+        for (std::size_t i = 0; i < in.columns.size(); ++i) c.push_back({in.columns[i].data(), 20 * in.def.columns[i].frame_bytes(), nullptr, 0});
+        g[0].valid_len = 80; // 有长度、没有位图：多半是调用方弄丢了指针，不能当作全部有值
+        CHECK(status_of([&] { w.append(20, g, c); }) == USS_ERR_INVALID_ARGUMENT);
         in.append_to(w, 20, 20);
         w.complete_scan(USS_END_NORMAL, 0);
         w.seal();

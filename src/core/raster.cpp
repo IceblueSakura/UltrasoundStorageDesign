@@ -60,7 +60,7 @@ void check_plane_values(const RasterDef &d, const PlaneDef &p, ByteView values, 
     if (p.role != "source_scan") return;
     for (std::size_t i = 0; i < values.size(); i += 4) {
         const u32 scan = load<u32>(values.data() + i);
-        need(scan == UINT32_MAX || std::any_of(d.sources.begin(), d.sources.end(), [&](auto &s) { return s.first == scan; }), "引用了没有列出的来源 Scan");
+        need(scan == UINT32_MAX || d.has_source(scan), "引用了没有列出的来源 Scan");
     }
 }
 

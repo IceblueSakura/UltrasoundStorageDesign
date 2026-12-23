@@ -24,6 +24,7 @@ $version = (Get-Content (Join-Path $root 'VERSION') -TotalCount 1).Trim()
 New-Item -ItemType Directory -Force $BuildDir | Out-Null
 $BuildDir = (Resolve-Path $BuildDir).Path
 $report = Join-Path $BuildDir 'windows-check.txt'
+Remove-Item (Join-Path $BuildDir '*.log'), $report -ErrorAction SilentlyContinue # 沿用构建目录时，不让上次的日志混进报告
 $results = New-Object System.Collections.Generic.List[string]
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
@@ -65,6 +66,7 @@ $built = Step 'MSVC 编译' 'compile.log' {
 }
 if ($built) {
     Step '全部测试' 'tests.log' { ctest --test-dir $BuildDir -j $jobs --output-on-failure } | Out-Null
+    $results.Add('未运行  与参考实现互读的测试（reference.*）：参考实现依赖 Linux 的文件锁和内存限制')
     Step '写入与读取速度' 'bench.log' { & (Join-Path $BuildDir 'bin\uss_bench.exe') (Join-Path $BuildDir 'bench.uss') 10 lz4 } | Out-Null
     Remove-Item (Join-Path $BuildDir 'bench.uss') -ErrorAction SilentlyContinue
 }
@@ -89,6 +91,10 @@ if ($Release) {
     @"
 <configuration>
   <packageSources><clear /><add key="release" value="$Release" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
+  <packageSourceMapping>
+    <packageSource key="release"><package pattern="Uss.Core" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
   <config><add key="globalPackagesFolder" value="$work\packages" /></config>
 </configuration>
 "@ | Out-File -Encoding utf8 "$work\nuget.config"

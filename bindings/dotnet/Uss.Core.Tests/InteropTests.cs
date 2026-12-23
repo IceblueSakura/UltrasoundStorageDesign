@@ -75,6 +75,11 @@ internal static class InteropTests
         Check.Throws<ArgumentNullException>(() => writer.Append(1, null!, sample.Columns(0, 1)), "没有波形");
         Check.Throws<ArgumentException>(() => writer.Append(1, [null!, null!], sample.Columns(0, 1)), "空的一项");
         Check.Fails(UssStatus.InvalidArgument, () => writer.Append(2, sample.Groups(0, 1), sample.Columns(0, 1)), "长度与帧数不符");
+        Check.Throws<ArgumentException>(() => UssArray.From<short>(new short[4], Array.Empty<uint>()), "空的位图不等于全部有值");
+        Check.Throws<ArgumentException>(() => UssArray.From<short>(new short[4].AsMemory(), new uint[1].AsMemory(0, 0)), "空的一段位图不等于全部有值");
+        UssArray.From(new short[4], null);
+        UssArray.From<short>(new short[4].AsMemory());
+        UssArray.From(new short[0], new uint[0]);
         Check.Equal(0L, writer.Progress.AcceptedFrames, "被拒绝的批次没有接收");
         sample.AppendTo(writer, 0, 10);
         writer.CompleteScan();

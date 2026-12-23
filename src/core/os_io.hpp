@@ -35,6 +35,7 @@ private:
 // 测试用：在每次写入或同步之前调用，可记录内容或抛出错误。
 enum class IoOp { Write, Sync };
 extern std::function<void(IoOp, u64 offset, ByteView data)> test_io_hook;
+extern std::function<void(u64 offset, u64 len)> test_read_hook;
 #endif
 
 } // namespace uss

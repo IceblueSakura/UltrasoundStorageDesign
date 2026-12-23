@@ -782,7 +782,7 @@ class RefWriter:
 
     def seal_with_failure(self, code: int):
         """带失败标记封存：只改头部，未提交的内容作废。"""
-        need(any(s["frames"] for s in self.scans), "seal_with_failure", "没有已提交的帧")
+        need(self.rasters or any(s["frames"] for s in self.scans), "seal_with_failure", "没有已提交的帧或派生图")
         self._seal(lifecycle=2, failure_code=code)
 
     def _seal(self, **change):
@@ -1205,7 +1205,7 @@ class RefReader:
         only_rasters = not (scans or r["n_regions"] or r["n_scan_groups"])
         need(only_rasters if h["file_role"] == 2 else not r["n_rasters"], "目录", "派生图只能在旁路里，且旁路里只能有派生图")
         need(h["lifecycle"] != 1 or not active and (1 in states or r["n_rasters"]), "封存", "有活动 Scan，或没有已完成的 Scan 或派生图")
-        need(h["lifecycle"] != 2 or any(s.n_frames for s in scans), "封存", "带失败标记封存但没有已提交的帧")
+        need(h["lifecycle"] != 2 or any(s.n_frames for s in scans) or r["n_rasters"], "封存", "带失败标记封存但没有已提交的帧或派生图")
         self._verify_definitions(scans)
         waves = sum(self._verify_scan(s, runs) for s in scans)
         need(not runs, "目录", f"叶项 {sorted(runs)} 不属于任何已声明的 Scan 或组")

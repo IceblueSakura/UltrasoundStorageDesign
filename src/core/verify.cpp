@@ -17,12 +17,13 @@ struct Problem {
     std::string message;
 };
 
+// 只有文件内容的问题才算“核验未通过”。读不动磁盘、内存不足说明不了文件好坏，照常抛出。
 template <class F> std::optional<Problem> attempt(std::string where, F &&f) {
     try {
         f();
         return std::nullopt;
     } catch (const Error &e) {
-        if (e.status == USS_ERR_CANCELLED) throw;
+        if (e.status == USS_ERR_CANCELLED || e.status == USS_ERR_IO || e.status == USS_ERR_OUT_OF_MEMORY || e.status == USS_ERR_INTERNAL) throw;
         return Problem{std::move(where), e.status, e.what()};
     }
 }
@@ -31,8 +32,12 @@ template <class F> std::optional<Problem> attempt(std::string where, F &&f) {
 class Meter {
 public:
     Meter(const VerifyProgress &report, u64 total) : report_(report), total_(total) { tell(); }
-    void add(const LeafEntry &e) {
-        done_ = std::min(total_, done_ + kEnvelopeSize + e.payload_len);
+    void add(u64 bytes) {
+        done_ = std::min(total_, done_ + bytes);
+        tick();
+    }
+    // 没有新核对的字节，但到了该汇报、也给出取消机会的时候。
+    void tick() {
         if (report_ && Clock::now() - last_ >= std::chrono::milliseconds(50)) tell();
     }
     void finish() {
@@ -145,23 +150,28 @@ std::string hex(const Uuid &u) {
 }
 
 // 核对目录全树与各项计数，以及目录引用的对象和页两两不重叠：一段内容只能属于一个对象。
-void check_counts(Reader &r, u64 meta_len) {
+void check_counts(Reader &r, u64 meta_len, Meter &meter) {
     u64 scans = 0, completed = 0, rasters = 0, regions = 0, groups = 0;
+    bool has_frames = false;
     std::vector<std::pair<u64, u64>> records; // 起止位置
     auto ordinal = [](const Key &k, u64 expected) {
         if (k.group || k.scan || k.ordinal != expected) fail(USS_ERR_CORRUPT_DIRECTORY, "目录条目的序号不连续");
     };
     r.directory().check_all([&](const LeafEntry &e) {
         const Key &k = e.key;
+        meter.tick();
         records.emplace_back(e.object_offset, e.object_offset + kEnvelopeSize + e.payload_len);
         switch (k.kind) {
         case kEntryRegion: ordinal(k, regions++); break;
         case kEntryScanGroup: ordinal(k, groups++); break;
-        case kEntryScan:
+        case kEntryScan: {
             if (k.scan != scans || k.group || k.ordinal) fail(USS_ERR_CORRUPT_DIRECTORY, "Scan 条目的键不连续");
+            const ScanDetail d = ScanDetail::decode(e.detail);
             ++scans;
-            completed += ScanDetail::decode(e.detail).storage_state == kScanCompleted;
+            completed += d.storage_state == kScanCompleted;
+            has_frames |= d.n_frames > 0;
             break;
+        }
         case kEntryShard:
         case kEntryZone:
             if (k.scan >= r.root().n_scans || (k.kind == kEntryZone && k.group)) fail(USS_ERR_CORRUPT_DIRECTORY, "数据块的键不合法");
@@ -173,6 +183,7 @@ void check_counts(Reader &r, u64 meta_len) {
     const Root &o = r.root();
     if (scans != o.n_scans || completed != o.n_scans_completed || rasters != o.n_rasters || regions != o.n_regions || groups != o.n_scan_groups)
         fail(USS_ERR_CORRUPT_DIRECTORY, "目录条目数与目录根的计数不一致");
+    if (r.slot().lifecycle == kSealedWithFailure && !has_frames && !rasters) fail(USS_ERR_CORRUPT_DIRECTORY, "带失败标记封存，却没有任何已提交的数据");
     records.emplace_back(r.root().container_meta_offset, r.root().container_meta_offset + kEnvelopeSize + meta_len);
     std::sort(records.begin(), records.end());
     for (std::size_t i = 1; i < records.size(); ++i)
@@ -198,37 +209,46 @@ void check_slots(Reader &r) {
 }
 
 // 核对区域、拼接组与 Scan 之间的引用，以及每个数据块都属于已声明的流组或列。
-void check_references(Reader &r) {
+void check_references(Reader &r, Meter &meter) {
     Catalog all;
-    for (u32 i = 0; i < r.root().n_scans; ++i) all.add_scan(r.scan(i).def.scan_id, r.scan_detail(i).storage_state == kScanCompleted);
+    for (u32 i = 0; i < r.root().n_scans; ++i) {
+        meter.tick();
+        all.add_scan(r.scan(i).def.scan_id, r.scan_detail(i).storage_state == kScanCompleted);
+    }
     for (u32 i = 0; i < r.root().n_regions; ++i) {
+        meter.tick();
         const RegionDef d = parse_region_definition(r.definition(kEntryRegion, i), USS_ERR_CORRUPT_DATA);
         all.check(d, USS_ERR_CORRUPT_DATA);
         all.regions.insert(d.id);
     }
     for (u32 i = 0; i < r.root().n_scan_groups; ++i) {
+        meter.tick();
         const ScanGroupDef d = parse_scan_group_definition(r.definition(kEntryScanGroup, i), USS_ERR_CORRUPT_DATA);
         all.check(d, USS_ERR_CORRUPT_DATA);
         all.groups.insert(d.id);
     }
     for (u32 i = 0; i < r.root().n_scans; ++i) all.check(r.scan(i).def, i, USS_ERR_CORRUPT_DATA);
     std::unordered_set<std::string> ids;
-    for (u32 i = 0; i < r.root().n_rasters; ++i)
+    for (u32 i = 0; i < r.root().n_rasters; ++i) {
+        meter.tick();
         if (!ids.insert(r.raster(i)->head.def.id).second) fail(USS_ERR_CORRUPT_DATA, "raster_id 重复");
+    }
     r.directory().visit({kEntryShard, 0, 0, 0}, {kEntryZone, UINT16_MAX, UINT32_MAX, UINT64_MAX}, [&](const LeafEntry &e) {
+        meter.tick();
         const ScanDef &def = r.scan(e.key.scan).def;
         if (e.key.kind == kEntryShard ? e.key.group >= def.groups.size() : def.columns.empty()) fail(USS_ERR_CORRUPT_DIRECTORY, "有数据块不属于任何已声明的流组或列");
         return true;
     });
 }
 
-void check_raster(Reader &r, const Reader::RasterView &v) {
+void check_raster(Reader &r, const Reader::RasterView &v, Meter &meter) {
     const RasterDef &d = v.head.def;
     const u64 per_plane = u64(d.tile_rows()) * d.tile_cols();
     for (u64 i = 0; i < d.tile_count(); ++i) {
         const u32 plane = u32(i / per_plane);
         const PlaneDef &p = d.planes[plane];
         const Bytes raw = r.read_tile(v.entry, v.head, i);
+        meter.add(v.head.tiles[std::size_t(i)].stored_len);
         check_plane_values(d, p, raw, USS_ERR_CORRUPT_DATA);
         if (p.role != "value") continue;
         const Bytes status = r.read_tile(v.entry, v.head, *d.companion(plane, "status") * per_plane + i % per_plane);
@@ -240,9 +260,11 @@ void check_raster(Reader &r, const Reader::RasterView &v) {
 } // namespace
 
 void check_structure(Reader &r) {
+    const VerifyProgress silent;
+    Meter meter(silent, 0);
     check_slots(r);
-    check_counts(r, r.container_meta().size());
-    check_references(r);
+    check_counts(r, r.container_meta().size(), meter);
+    check_references(r, meter);
     for (u32 i = 0; i < r.root().n_scans; ++i) {
         const ScanDef &def = r.scan(i).def;
         const u64 frames = r.scan_detail(i).n_frames;
@@ -276,10 +298,11 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
     else if (s.lifecycle == kLive && s.commit_seq > 1 && !other)
         yyjson_mut_arr_add_str(d, warnings, "另一个头部槽不可用；文件可能在更新头部时中断，也可能是头部损坏");
     if (auto p = attempt("header", [&] { check_slots(r); })) report(*p);
+    auto object_bytes = [](const LeafEntry &e) { return kEnvelopeSize + e.payload_len; };
     u64 meta_len = 0;
     if (auto p = attempt("container_meta", [&] { meta_len = r.container_meta().size(); })) report(*p);
-    if (auto p = attempt("directory", [&] { check_counts(r, meta_len); })) report(*p);
-    else if (auto q = attempt("references", [&] { check_references(r); })) report(*q);
+    if (auto p = attempt("directory", [&] { check_counts(r, meta_len, meter); })) report(*p);
+    else if (auto q = attempt("references", [&] { check_references(r, meter); })) report(*q);
 
     for (u32 i = 0; i < r.root().n_scans && problems < kMaxErrors; ++i) {
         const std::string where = "scan[" + std::to_string(i) + "]";
@@ -320,14 +343,14 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
                 lane("group[" + std::to_string(g) + "]", [&](u64 &v) {
                     walk_blocks(r, kEntryShard, g, i, detail->n_frames, [&](const LeafEntry &e) {
                         check_shard(r, e, def.groups[g], !structure_only, v);
-                        meter.add(e);
+                        meter.add(object_bytes(e));
                     });
                 });
             if (!def.columns.empty())
                 lane("columns", [&](u64 &v) {
                     walk_blocks(r, kEntryZone, 0, i, detail->n_frames, [&](const LeafEntry &e) {
                         check_zone(r, e, def, !structure_only, v);
-                        meter.add(e);
+                        meter.add(object_bytes(e));
                     });
                 });
         }
@@ -350,8 +373,8 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
             const Reader::RasterPtr v = r.raster(i);
             const std::string &id = v->head.def.id;
             yyjson_mut_obj_add_strncpy(d, o, "raster_id", id.data(), id.size());
-            if (!structure_only) check_raster(r, *v);
-            meter.add(v->entry);
+            if (!structure_only) check_raster(r, *v, meter); // 边读边计入各瓦片
+            else meter.add(object_bytes(v->entry));
         });
         yyjson_mut_obj_add_bool(d, o, "passed", !p);
         if (p) report(*p);

@@ -32,6 +32,10 @@ echo "== .NET：NuGet 包"
 cat >"$work/nuget.config" <<XML
 <configuration>
   <packageSources><clear /><add key="release" value="$release" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
+  <packageSourceMapping>
+    <packageSource key="release"><package pattern="Uss.Core" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
   <config><add key="globalPackagesFolder" value="$work/packages" /></config>
 </configuration>
 XML
@@ -46,5 +50,10 @@ fi
 grep -q "只支持 64 位进程" "$work/x86.log"
 
 echo "== 命令行"
-"$prefix/bin/uss-cli" --version || echo "（本机没有标准位置的装载器，跳过）"
+if [ -e /lib64/ld-linux-x86-64.so.2 ]; then
+  "$prefix/bin/uss-cli" --version
+  "$prefix/bin/uss-cli" verify "$work/c.uss" >/dev/null
+else
+  echo "本机没有标准位置的装载器，没有运行 uss-cli"
+fi
 echo "全部通过"

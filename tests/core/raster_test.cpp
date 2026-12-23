@@ -1,5 +1,9 @@
 #include "support.hpp"
 
+#include <chrono>
+#include <thread>
+#include <unordered_set>
+
 using namespace uss;
 using namespace uss::test;
 
@@ -101,6 +105,35 @@ TEST_SUITE("raster") {
         CHECK_MESSAGE(report.passed, report.json);
     }
 
+    TEST_CASE("核验一张大图时按瓦片汇报进度，并可中途取消") {
+        TempFile main_path, side_path;
+        const Sample s = single_element("S1", {{"i16", 1, 32}});
+        write_main(main_path.str(), Input::make(s, 60, 1), s);
+        const std::string json = grid_json(8, 8, 4, 4);
+        const RasterDef d = parse_raster_definition(json, USS_ERR_INVALID_DEFINITION);
+        {
+            Writer w(side_path.str(), main_path.str(), "", {});
+            w.add_raster(json, make_planes(d, 60, 1, 5).inputs(), USS_COMPRESS_LZ4);
+            w.seal();
+        }
+        auto run = [&](std::size_t stop) {
+            std::vector<u64> seen;
+            const uss_status status = status_of([&] {
+                verify_file(side_path.str(), USS_OPEN_SEALED_ONLY, false, [&](u64 done, u64) {
+                    seen.push_back(done);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(51)); // 比汇报间隔长，使每一步都汇报
+                    return seen.size() <= stop;
+                });
+            });
+            CHECK(status == (stop == SIZE_MAX ? USS_OK : USS_ERR_CANCELLED));
+            return seen;
+        };
+        const std::vector<u64> all = run(SIZE_MAX);
+        CHECK(std::is_sorted(all.begin(), all.end()));
+        CHECK(std::unordered_set<u64>(all.begin(), all.end()).size() >= d.tile_count());
+        CHECK(run(all.size() - 5).size() == all.size() - 4);
+    }
+
     TEST_CASE("点集、多来源与不成立的定义") {
         const std::string points = R"({"raster_id":"P","source_scans":[{"scan_index":0,"scan_id":"S1"}],
           "layout":{"type":"points","count":5000,"tile_points":1024,"crs_ref":"w"},
@@ -108,6 +141,10 @@ TEST_SUITE("raster") {
             {"name":"xyz","role":"coord","dtype":"f64","components":3}]})";
         const RasterDef d = parse_raster_definition(points, USS_ERR_INVALID_DEFINITION);
         CHECK(d.tile_count() == 15);
+        const RasterDef many = parse_raster_definition(replaced(points, R"([{"scan_index":0,"scan_id":"S1"}])",
+            R"([{"scan_index":7,"scan_id":"S8"},{"scan_index":0,"scan_id":"S1"},{"scan_index":3,"scan_id":"S4"}])"), USS_ERR_INVALID_DEFINITION);
+        CHECK(many.sources[0].first == 7);
+        for (u32 i = 0; i < 9; ++i) CHECK(many.has_source(i) == (i == 0 || i == 3 || i == 7));
         auto bad = [&](const std::string &json, const std::string &from, const std::string &to) {
             return status_of([&] { parse_raster_definition(replaced(json, from, to), USS_ERR_INVALID_DEFINITION); }) == USS_ERR_INVALID_DEFINITION;
         };

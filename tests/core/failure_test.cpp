@@ -342,6 +342,30 @@ TEST_SUITE("powerloss") {
         CHECK(checked > 500);
     }
 
+    TEST_CASE("核验时磁盘读取出错：报读写错误，不得出具核验结论") {
+        const Workload load;
+        TempFile path, side_path;
+        {
+            Writer w(path.str(), "", {});
+            load.run(w, [](u64, bool) {});
+        }
+        struct Guard {
+            ~Guard() { test_read_hook = nullptr; }
+        } guard;
+        int reads = 0, fail_at = -1;
+        test_read_hook = [&](u64, u64) {
+            if (reads++ == fail_at) fail(USS_ERR_IO, "注入的错误");
+        };
+        CHECK(verify_file(path.str(), USS_OPEN_SEALED_ONLY, false).passed);
+        const int total = reads;
+        REQUIRE(total > 20);
+        for (fail_at = 0; fail_at < total; ++fail_at) {
+            CAPTURE(fail_at);
+            reads = 0;
+            CHECK(status_of([&] { verify_file(path.str(), USS_OPEN_SEALED_ONLY, false); }) == USS_ERR_IO);
+        }
+    }
+
     TEST_CASE("补封存中途报错后可以再次补封存") {
         const Workload load;
         TempFile path;

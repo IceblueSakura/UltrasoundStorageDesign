@@ -50,8 +50,9 @@ public abstract class UssArray
     /// </summary>
     /// <typeparam name="T">元素类型，须与定义中的数据类型一致。</typeparam>
     /// <param name="data">数据。</param>
-    /// <param name="valid">有效位，不给出表示全部有值。</param>
+    /// <param name="valid">有效位；省略或为空引用表示全部有值，长度为 0 的数组不算省略。</param>
     /// <returns>可以传给写入方法的输入。</returns>
+    /// <exception cref="ArgumentException">有数据，但给出的位图长度为 0。</exception>
     public static UssArray From<T>(T[] data, uint[]? valid = null)
         where T : unmanaged => new Of<T>(data ?? throw new ArgumentNullException(nameof(data)), valid);
 
@@ -60,8 +61,9 @@ public abstract class UssArray
     /// </summary>
     /// <typeparam name="T">元素类型，须与定义中的数据类型一致。</typeparam>
     /// <param name="data">数据。</param>
-    /// <param name="valid">有效位，为空表示全部有值。</param>
+    /// <param name="valid">有效位；省略表示全部有值，长度为 0 的一段内存不算省略。</param>
     /// <returns>可以传给写入方法的输入。</returns>
+    /// <exception cref="ArgumentException">有数据，但给出的位图长度为 0。</exception>
     public static UssArray From<T>(ReadOnlyMemory<T> data, ReadOnlyMemory<uint> valid = default)
         where T : unmanaged => new Of<T>(data, valid);
 
@@ -73,7 +75,15 @@ public abstract class UssArray
         private readonly ReadOnlyMemory<T> _data;
         private readonly ReadOnlyMemory<uint> _valid;
 
-        internal Of(ReadOnlyMemory<T> data, ReadOnlyMemory<uint> valid) => (_data, _valid) = (data, valid);
+        internal Of(ReadOnlyMemory<T> data, ReadOnlyMemory<uint> valid)
+        {
+            // 空数组多半是上游弄丢了位图，不能悄悄当作全部有值。省略时是默认值，与任何一段真实内存都不相等。
+            if (valid.IsEmpty && !valid.Equals(default) && !data.IsEmpty)
+            {
+                throw new ArgumentException("位图长度为 0；全部有值时请省略这个参数。", nameof(valid));
+            }
+            (_data, _valid) = (data, valid);
+        }
 
         private protected override unsafe UssInput Pin(out MemoryHandle data, out MemoryHandle valid)
         {
