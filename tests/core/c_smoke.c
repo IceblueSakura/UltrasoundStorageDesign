@@ -33,6 +33,17 @@ static const char pattern_json[] =
     "{\"probes\":[{\"probe_id\":\"P0\"}],\"events\":[{\"tx_probe_id\":\"P0\",\"tx_channel_id\":0}],"
     "\"streams\":[[{\"rx_probe_id\":\"P0\",\"rx_channel_id\":0}]]}";
 
+static int32_t on_progress(void *user, uint64_t done, uint64_t total) {
+    uint64_t *seen = user;
+    if (done < seen[1]) return 1;
+    ++seen[0], seen[1] = done, seen[2] = total;
+    return 0;
+}
+static int32_t cancel(void *user, uint64_t done, uint64_t total) {
+    (void)user;
+    return done <= total;
+}
+
 int main(int argc, char **argv) {
     static int16_t waves[FRAMES * SAMPLES], back[FRAMES * SAMPLES];
     int64_t times[FRAMES], times_back[FRAMES];
@@ -76,10 +87,24 @@ int main(int argc, char **argv) {
     REQUIRE(strlen(uss_core_last_error()) > 0);
     q.flags = 1u << 9;
     REQUIRE(uss_core_reader_read_waves(r, &q, back, sizeof back, NULL, 0) == USS_ERR_UNSUPPORTED_FLAG);
+    uss_file_info info = {.struct_size = sizeof info};
+    CHECK(uss_core_reader_file_info(r, &info));
+    REQUIRE(info.format_major == 0 && info.format_minor > 0 && strstr(info.writer_version, uss_core_version()));
     uss_core_reader_close(r);
 
-    CHECK(uss_core_verify_file(argv[1], USS_OPEN_SEALED_ONLY, 0, &report));
+    CHECK(uss_core_verify_file(argv[1], NULL, &report));
     REQUIRE(uss_core_report_passed(report));
     uss_core_report_free(report);
+
+    /* 进度从 0 到全部；中途返回非 0 即取消。 */
+    uint64_t seen[3] = {0, 0, 0}; /* 次数、最后一次的已核对数、总数 */
+    uss_verify_options v = {.struct_size = sizeof v, .progress = on_progress, .progress_user = seen};
+    CHECK(uss_core_verify_file(argv[1], &v, &report));
+    uss_core_report_free(report);
+    REQUIRE(seen[0] >= 2 && seen[1] == seen[2] && seen[2] > sizeof waves / 10);
+    v.progress = cancel;
+    REQUIRE(uss_core_verify_file(argv[1], &v, &report) == USS_ERR_CANCELLED && report == NULL);
+    v.struct_size = 8;
+    REQUIRE(uss_core_verify_file(argv[1], &v, &report) == USS_ERR_INVALID_ARGUMENT);
     return 0;
 }

@@ -18,7 +18,9 @@ internal static class Program
         ["live"] = _ => WriteReadTests.Live(),
         ["failure"] = _ => RecoveryTests.WriteFailure(),
         ["recovery"] = _ => RecoveryTests.Recovery(),
+        ["salvage"] = _ => RecoveryTests.Salvage(),
         ["sidecar"] = _ => SidecarTests.Sidecar(),
+        ["verify"] = _ => InteropTests.VerifyProgress(),
         ["fixtures"] = InteropTests.Fixtures,
         ["arguments"] = _ => InteropTests.Arguments(),
     };

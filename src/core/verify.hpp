@@ -9,7 +9,10 @@ struct Report {
     std::string json;
 };
 
-Report verify_file(const std::string &path, uss_open_intent intent, bool structure_only);
+// 收到已核对和应核对的字节数；返回 false 则取消，核验抛出 USS_ERR_CANCELLED。
+using VerifyProgress = std::function<bool(u64 done, u64 total)>;
+
+Report verify_file(const std::string &path, uss_open_intent intent, bool structure_only, const VerifyProgress &progress = {});
 
 // 核对目录全树、全部定义和各数据块头段；任何不符即抛出。
 void check_structure(Reader &reader);

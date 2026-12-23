@@ -461,12 +461,13 @@ RAW = {
     "波形子块": ("single", flip(lambda p: p.obj(*SHARD0) + p._segments(p.entries[2])[0][1] + 3), "存储摘要"),
     "列数据": ("single", flip(lambda p: p.obj(*ZONE0) + 64 + 48 * 5 + 1), "存储摘要"),
     "定义 JSON": ("single", flip(lambda p: p.obj(*SCAN0) + 80), "payload_xxh3"),
-    "派生图头段": ("sidecar", flip(lambda p: p.obj(7, 0, 0, 0) + 60), "head_xxh3"),
-    "派生图瓦片": ("sidecar", flip(lambda p: p.obj(7, 0, 0, 1) + p._segments(p.entries[1])[4][1]), "存储摘要")}
+    "派生图头段": ("sidecar", flip(lambda p: p.obj(6, 0, 0, 0) + 60), "head_xxh3"),
+    "派生图瓦片": ("sidecar", flip(lambda p: p.obj(6, 0, 0, 1) + p._segments(p.entries[1])[4][1]), "存储摘要")}
 
 # 改字节并重算全部摘要
 RESEALED = {
-    "主版本不支持": ("single", lambda p: p.slots(8, "H", 2), "主版本"),
+    "主版本不支持": ("single", lambda p: p.slots(8, "H", 1), "格式版本"),
+    "另一个格式版本": ("single", lambda p: p.slots(10, "H", 2), "格式版本"),
     "未知必要能力位": ("single", lambda p: p.slots(56, "Q", 1 << 9), "必要能力位"),
     "两个槽 file_uuid 不同": ("single", lambda p: p.put(24, "B", 0xEE), "file_uuid 不同"),
     "两个槽创建时间不同": ("single", lambda p: p.put(104, "Q", 5), "不变的字段"),
@@ -507,9 +508,9 @@ RESEALED = {
     "统计未定义的位": ("single", lambda p: p.put(p.leaf(*ZONE0) + 56, "I", 11), "统计"),
     "不可空的列写成全空": ("single", lambda p: p.put(p.obj(*ZONE0) + 67, "B", 2), "不可空"),
     "没有位图却填了长度": ("single", lambda p: p.put(p.obj(*ZONE0) + 64 + 28, "I", 20), "位图字段"),
-    "瓦片次序颠倒": ("sidecar", lambda p: p.put(p.obj(7, 0, 0, 1) + p._segments(p.entries[1])[1][0] - 16, "Q", p._segments(p.entries[1])[0][1]), "按次序"),
-    "瓦片 raw_len": ("sidecar", lambda p: p.put(p.obj(7, 0, 0, 0) + p._segments(p.entries[0])[0][0] - 4, "I", 8), "raw_len"),
-    "tile_count": ("sidecar", lambda p: p.replace((7, 0, 0, 0), b'"height":6', b'"height":9'), "tile_count")}
+    "瓦片次序颠倒": ("sidecar", lambda p: p.put(p.obj(6, 0, 0, 1) + p._segments(p.entries[1])[1][0] - 16, "Q", p._segments(p.entries[1])[0][1]), "按次序"),
+    "瓦片 raw_len": ("sidecar", lambda p: p.put(p.obj(6, 0, 0, 0) + p._segments(p.entries[0])[0][0] - 4, "I", 8), "raw_len"),
+    "tile_count": ("sidecar", lambda p: p.replace((6, 0, 0, 0), b'"height":6', b'"height":9'), "tile_count")}
 
 
 def test_corruption(tmp):

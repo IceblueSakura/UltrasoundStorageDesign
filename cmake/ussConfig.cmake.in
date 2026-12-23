@@ -1,0 +1,4 @@
+# 提供目标 uss::uss。用法：find_package(uss 0.1 REQUIRED)，再 target_link_libraries(程序 PRIVATE uss::uss)。
+@PACKAGE_INIT@
+include("${CMAKE_CURRENT_LIST_DIR}/ussTargets.cmake")
+check_required_components(uss)

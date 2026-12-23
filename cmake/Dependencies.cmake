@@ -1,0 +1,63 @@
+# 第三方库统一为两个目标：uss_deps（lz4、zstd、xxHash、yyjson）和测试用的 doctest::doctest。
+# 默认用系统里的库；USS_BUNDLED_DEPS=ON 时按 dependencies.json 下载固定版本的源码并静态编译，发行包和 Windows 上用这种方式。
+add_library(uss_deps INTERFACE)
+
+if(NOT USS_BUNDLED_DEPS)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4>=1.9)
+  pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd>=1.5)
+  pkg_check_modules(YYJSON REQUIRED IMPORTED_TARGET yyjson>=0.8)
+  pkg_check_modules(XXHASH REQUIRED IMPORTED_TARGET libxxhash>=0.8)
+  target_link_libraries(uss_deps INTERFACE PkgConfig::LZ4 PkgConfig::ZSTD PkgConfig::YYJSON)
+  get_target_property(include PkgConfig::XXHASH INTERFACE_INCLUDE_DIRECTORIES)
+  if(include)
+    target_include_directories(uss_deps SYSTEM INTERFACE ${include}) # 只用头文件
+  endif()
+  if(USS_BUILD_TESTS OR USS_FUZZ)
+    find_package(doctest REQUIRED)
+  endif()
+  return()
+endif()
+
+include(FetchContent)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/dependencies.json)
+file(READ ${CMAKE_CURRENT_LIST_DIR}/dependencies.json pinned)
+set(headers ${CMAKE_BINARY_DIR}/deps/include) # 各库的源码目录里夹带着彼此的旧头文件，只取需要的几个
+
+# 下载并解开一个库，把源码位置写进 <名称>_SOURCE_DIR。
+macro(uss_fetch name)
+  string(JSON url GET ${pinned} ${name} url)
+  string(JSON sha256 GET ${pinned} ${name} sha256)
+  string(JSON version GET ${pinned} ${name} version)
+  if(USS_DEPS_DIR)
+    set(url ${USS_DEPS_DIR}/${name}-${version}.tar.gz)
+  endif()
+  FetchContent_Declare(${name} URL ${url} URL_HASH SHA256=${sha256} DOWNLOAD_EXTRACT_TIMESTAMP OFF SOURCE_SUBDIR not-used)
+  FetchContent_MakeAvailable(${name})
+endmacro()
+
+foreach(name lz4 zstd xxhash yyjson)
+  uss_fetch(${name})
+endforeach()
+file(COPY ${lz4_SOURCE_DIR}/lib/lz4.h ${zstd_SOURCE_DIR}/lib/zstd.h ${zstd_SOURCE_DIR}/lib/zstd_errors.h
+  ${xxhash_SOURCE_DIR}/xxhash.h ${yyjson_SOURCE_DIR}/src/yyjson.h DESTINATION ${headers})
+file(GLOB zstd_sources ${zstd_SOURCE_DIR}/lib/common/*.c ${zstd_SOURCE_DIR}/lib/compress/*.c ${zstd_SOURCE_DIR}/lib/decompress/*.c)
+add_library(uss_bundled STATIC ${lz4_SOURCE_DIR}/lib/lz4.c ${yyjson_SOURCE_DIR}/src/yyjson.c ${zstd_sources})
+if(MSVC)
+  target_compile_definitions(uss_bundled PRIVATE ZSTD_DISABLE_ASM)
+  target_compile_options(uss_bundled PRIVATE /w)
+else()
+  enable_language(ASM)
+  target_sources(uss_bundled PRIVATE ${zstd_SOURCE_DIR}/lib/decompress/huf_decompress_amd64.S)
+  target_compile_options(uss_bundled PRIVATE -w)
+endif()
+set_target_properties(uss_bundled PROPERTIES C_VISIBILITY_PRESET hidden)
+target_include_directories(uss_bundled SYSTEM PUBLIC ${headers})
+target_link_libraries(uss_deps INTERFACE uss_bundled)
+
+if(USS_BUILD_TESTS OR USS_FUZZ)
+  uss_fetch(doctest)
+  add_library(uss_doctest INTERFACE)
+  target_include_directories(uss_doctest SYSTEM INTERFACE ${doctest_SOURCE_DIR})
+  add_library(doctest::doctest ALIAS uss_doctest)
+endif()

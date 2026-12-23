@@ -180,7 +180,7 @@ const ScanView &Reader::scan(u32 scan) {
     ScanView v;
     v.public_json.assign(b.begin() + 32, b.begin() + 32 + std::ptrdiff_t(n1));
     v.pattern_json.assign(b.begin() + 32 + std::ptrdiff_t(n1), b.end());
-    if (XXH3_64bits(v.public_json.data(), n1) != load<u64>(b.data() + 16) || XXH3_64bits(v.pattern_json.data(), n2) != load<u64>(b.data() + 24))
+    if (xxh3(bytes_of(v.public_json)) != load<u64>(b.data() + 16) || xxh3(bytes_of(v.pattern_json)) != load<u64>(b.data() + 24))
         fail(USS_ERR_CORRUPT_DATA, "Scan 定义的分项校验失败");
     v.def = parse_public_definition(v.public_json, USS_ERR_CORRUPT_DATA);
     // 专属定义有误不妨碍读取波形和列，只记下原因。

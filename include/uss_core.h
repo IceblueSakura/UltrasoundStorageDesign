@@ -4,7 +4,8 @@
  * 约定：
  * - 返回 USS_OK 才算成功；失败时用 uss_core_last_error() 取本线程的说明文字。
  * - 路径与 JSON 一律为 UTF-8。长度、偏移和帧号一律为 64 位。
- * - 选项结构以 struct_size 开头，调用方填 sizeof；不认识的 flags 位会被拒绝。
+ * - 选项与输出结构以 struct_size 开头，调用方填 sizeof，与库不一致就报错，用来发现头文件和库不配套；
+ *   保留字段填 0；不认识的 flags 位会被拒绝。
  * - 同一个句柄不能被多个线程同时使用；不同句柄之间没有共享状态。
  * - 写入接口返回后不再使用调用方的输入缓冲，但“返回”不等于“已保存”，
  *   能否释放原始数据以 uss_writer_progress.committed_frames 为准。
@@ -41,6 +42,7 @@ enum {
     USS_ERR_INVALID_DEFINITION = 103,
     USS_ERR_NOT_FOUND = 104,
     USS_ERR_OUT_OF_MEMORY = 105,
+    USS_ERR_CANCELLED = 106,
     USS_ERR_INTERNAL = 199,
     /* 2xx：范围与容量 */
     USS_ERR_OUT_OF_RANGE = 200,
@@ -230,6 +232,9 @@ typedef struct uss_file_info {
     int32_t active_scan;
     uint32_t raster_count;
     uint32_t binds_source_content; /* 旁路是否绑定了主文件封存后的内容；0 表示只按文件标识配对 */
+    uint32_t format_major;         /* 文件格式的版本 */
+    uint32_t format_minor;
+    char writer_version[32];       /* 最近一次提交所用的库，以 0 结尾，仅供查看 */
 } uss_file_info;
 
 USS_API uss_status uss_core_reader_file_info(uss_reader *reader, uss_file_info *out);
@@ -378,10 +383,25 @@ enum {
 };
 
 /*
- * 逐项核对所选提交，发现损坏时继续检查其他 Scan，结果写入报告。
+ * 核验进度：已核对与应核对的字节数。返回非 0 则取消，核验随即以 USS_ERR_CANCELLED 结束。
+ * 在调用核验的线程上执行，开始和结束时各一次，其间约每 50 毫秒一次；不得抛出异常或跳出。
+ */
+typedef int32_t (*uss_progress_fn)(void *user, uint64_t done, uint64_t total);
+
+typedef struct uss_verify_options {
+    uint32_t struct_size;
+    uint32_t flags;
+    uint32_t intent;          /* uss_open_intent */
+    uint32_t reserved;
+    uss_progress_fn progress; /* 可为 NULL */
+    void *progress_user;
+} uss_verify_options;
+
+/*
+ * 逐项核对所选提交，发现损坏时继续检查其他 Scan，结果写入报告。options 为 NULL 时完整核验已封存的文件。
  * 返回 USS_OK 表示核验已执行，是否通过看 uss_core_report_passed。
  */
-USS_API uss_status uss_core_verify_file(const char *path, uint32_t intent, uint32_t flags, uss_report **out);
+USS_API uss_status uss_core_verify_file(const char *path, const uss_verify_options *options, uss_report **out);
 USS_API int32_t uss_core_report_passed(const uss_report *report);
 /* 报告全文，UTF-8 JSON，以 0 结尾，在释放报告前有效。 */
 USS_API const char *uss_core_report_json(const uss_report *report);

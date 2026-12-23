@@ -25,6 +25,7 @@ public:
     // 取得写者锁；已被占用时抛出 USS_ERR_LOCKED。随句柄关闭释放。
     void lock_writer();
     static void sync_parent_directory(const std::string &path);
+    static void remove(const std::string &path) noexcept; // 尽力删除，失败时不报告
 
 private:
     std::intptr_t handle_ = -1;

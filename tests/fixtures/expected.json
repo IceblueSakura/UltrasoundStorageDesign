@@ -4,8 +4,8 @@
   "slots": [
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 1,
     "commit_seq": 9,
@@ -24,8 +24,8 @@
    },
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 1,
     "commit_seq": 8,
@@ -398,8 +398,8 @@
   "slots": [
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 1,
     "commit_seq": 7,
@@ -418,8 +418,8 @@
    },
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 1,
     "commit_seq": 8,
@@ -6980,8 +6980,8 @@
   "slots": [
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 1,
     "commit_seq": 5,
@@ -7000,8 +7000,8 @@
    },
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 1,
     "commit_seq": 4,
@@ -7293,8 +7293,8 @@
   "slots": [
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 1,
     "commit_seq": 9,
@@ -7313,8 +7313,8 @@
    },
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 1,
     "commit_seq": 8,
@@ -7801,8 +7801,8 @@
   "slots": [
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 0,
     "commit_seq": 5,
@@ -7821,8 +7821,8 @@
    },
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 0,
     "commit_seq": 6,
@@ -8112,8 +8112,8 @@
   "slots": [
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 2,
     "commit_seq": 5,
@@ -8132,8 +8132,8 @@
    },
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 1,
     "lifecycle": 2,
     "commit_seq": 6,
@@ -8303,8 +8303,8 @@
   "slots": [
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 2,
     "lifecycle": 1,
     "commit_seq": 5,
@@ -8314,7 +8314,7 @@
     "optional_features": 1,
     "committed_file_size": 21808,
     "root_offset": 21680,
-    "root_xxh3": "0x01443983cfce08c7",
+    "root_xxh3": "0xc4d1c91aa55ffdae",
     "source_root_xxh3": "0x69aafd252136486e",
     "created_utc_ns": 1797900000000000000,
     "committed_utc_ns": 1797900005000000000,
@@ -8323,8 +8323,8 @@
    },
    {
     "valid": true,
-    "format_major": 1,
-    "format_minor": 0,
+    "format_major": 0,
+    "format_minor": 1,
     "file_role": 2,
     "lifecycle": 1,
     "commit_seq": 4,
@@ -8334,7 +8334,7 @@
     "optional_features": 1,
     "committed_file_size": 21808,
     "root_offset": 21680,
-    "root_xxh3": "0x01443983cfce08c7",
+    "root_xxh3": "0xc4d1c91aa55ffdae",
     "source_root_xxh3": "0x69aafd252136486e",
     "created_utc_ns": 1797900000000000000,
     "committed_utc_ns": 1797900004000000000,
@@ -8346,7 +8346,7 @@
    "file_uuid": "018f0000-0000-7000-8000-000000000007",
    "root_seq": 3,
    "page_offset": 17584,
-   "page_xxh3": "0x761141aa430163d4",
+   "page_xxh3": "0x8a90a600722dc1f3",
    "container_meta_offset": 8192,
    "container_meta_header_xxh3": "0x8bc99fff8ff59321",
    "entry_count": 2,

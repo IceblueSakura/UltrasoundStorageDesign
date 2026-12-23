@@ -90,7 +90,24 @@ internal static unsafe class Native
         internal int ActiveScan;
         internal uint RasterCount;
         internal uint BindsSourceContent;
+        internal uint FormatMajor;
+        internal uint FormatMinor;
+        internal fixed byte WriterVersion[32];
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct VerifyOptions
+    {
+        internal uint StructSize;
+        internal uint Flags;
+        internal uint Intent;
+        internal uint Reserved;
+        internal IntPtr Progress;
+        internal IntPtr ProgressUser;
+    }
+
+    [UnmanagedFunctionPointer(Convention)]
+    internal delegate int ProgressCallback(IntPtr user, ulong done, ulong total);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct ScanInfo
@@ -244,7 +261,7 @@ internal static unsafe class Native
         uint columnStart, uint columnCount, void* data, ulong dataLength);
 
     [DllImport(Library, CallingConvention = Convention)]
-    internal static extern int uss_core_verify_file(byte* path, uint intent, uint flags, out IntPtr report);
+    internal static extern int uss_core_verify_file(byte* path, VerifyOptions* options, out IntPtr report);
     [DllImport(Library, CallingConvention = Convention)]
     internal static extern int uss_core_report_passed(IntPtr report);
     [DllImport(Library, CallingConvention = Convention)]
@@ -253,6 +270,30 @@ internal static unsafe class Native
     internal static extern void uss_core_report_free(IntPtr report);
     [DllImport(Library, CallingConvention = Convention)]
     internal static extern int uss_core_repair_seal(byte* path, int failureCode);
+
+    private static bool _versionChecked;
+
+    /// <summary>
+    /// 确认加载到的本机库与本绑定配套。<c>0.x</c> 期间次版本不同，结构布局就可能不同，继续调用会读写错误的内存。
+    /// </summary>
+    internal static void EnsureCompatible()
+    {
+        if (_versionChecked)
+        {
+            return;
+        }
+        if (IntPtr.Size != 8)
+        {
+            throw new PlatformNotSupportedException("Uss.Core 只支持 64 位进程。.NET Framework 程序请把目标平台设为 x64，或取消“首选 32 位”。");
+        }
+        string found = Text(uss_core_version());
+        Version own = typeof(Native).Assembly.GetName().Version!;
+        if (!found.StartsWith($"{own.Major}.{own.Minor}.", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"加载到的本机库 uss 是 {found}，与 Uss.Core {own.ToString(3)} 不配套。请检查程序目录和系统搜索路径中是否有其他版本的 uss。");
+        }
+        _versionChecked = true;
+    }
 
     /// <summary>错误码不为 0 时抛出异常。说明文字按线程保存，必须紧跟在失败的调用之后取。</summary>
     internal static void Check(int status)

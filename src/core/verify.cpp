@@ -4,6 +4,7 @@
 #include <yyjson.h>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <unordered_set>
 
@@ -21,9 +22,34 @@ template <class F> std::optional<Problem> attempt(std::string where, F &&f) {
         f();
         return std::nullopt;
     } catch (const Error &e) {
+        if (e.status == USS_ERR_CANCELLED) throw;
         return Problem{std::move(where), e.status, e.what()};
     }
 }
+
+// 累计已核对的字节，并限制回调的频率。
+class Meter {
+public:
+    Meter(const VerifyProgress &report, u64 total) : report_(report), total_(total) { tell(); }
+    void add(const LeafEntry &e) {
+        done_ = std::min(total_, done_ + kEnvelopeSize + e.payload_len);
+        if (report_ && Clock::now() - last_ >= std::chrono::milliseconds(50)) tell();
+    }
+    void finish() {
+        done_ = total_;
+        tell();
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    void tell() {
+        last_ = Clock::now();
+        if (report_ && !report_(done_, total_)) fail(USS_ERR_CANCELLED, "核验已取消");
+    }
+    const VerifyProgress &report_;
+    u64 done_ = 0, total_;
+    Clock::time_point last_;
+};
 
 // 从第 0 帧起依次访问某 Scan 的一类数据块，核对首尾相接。
 void walk_blocks(Reader &r, u16 kind, u16 group, u32 scan, u64 frames, const std::function<void(const LeafEntry &)> &fn) {
@@ -203,7 +229,7 @@ void check_raster(Reader &r, const Reader::RasterView &v) {
         const u32 plane = u32(i / per_plane);
         const PlaneDef &p = d.planes[plane];
         const Bytes raw = r.read_tile(v.entry, v.head, i);
-        if (p.role == "status" && std::any_of(raw.begin(), raw.end(), [](u8 x) { return x > 5; })) fail(USS_ERR_CORRUPT_DATA, "状态平面含有未定义的取值");
+        check_plane_values(d, p, raw, USS_ERR_CORRUPT_DATA);
         if (p.role != "value") continue;
         const Bytes status = r.read_tile(v.entry, v.head, *d.companion(plane, "status") * per_plane + i % per_plane);
         for (std::size_t c = 0; c < raw.size(); ++c)
@@ -227,9 +253,10 @@ void check_structure(Reader &r) {
     }
 }
 
-Report verify_file(const std::string &path, uss_open_intent intent, bool structure_only) {
+Report verify_file(const std::string &path, uss_open_intent intent, bool structure_only, const VerifyProgress &progress) {
     Reader r(path, intent);
     const Slot &s = r.slot();
+    Meter meter(progress, s.committed_file_size);
     Json j;
     yyjson_mut_doc *d = j.d();
     yyjson_mut_val *top = yyjson_mut_obj(d), *errors = yyjson_mut_arr(d), *warnings = yyjson_mut_arr(d), *scans = yyjson_mut_arr(d);
@@ -291,11 +318,17 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
             };
             for (u16 g = 0; g < def.groups.size(); ++g)
                 lane("group[" + std::to_string(g) + "]", [&](u64 &v) {
-                    walk_blocks(r, kEntryShard, g, i, detail->n_frames, [&](const LeafEntry &e) { check_shard(r, e, def.groups[g], !structure_only, v); });
+                    walk_blocks(r, kEntryShard, g, i, detail->n_frames, [&](const LeafEntry &e) {
+                        check_shard(r, e, def.groups[g], !structure_only, v);
+                        meter.add(e);
+                    });
                 });
             if (!def.columns.empty())
                 lane("columns", [&](u64 &v) {
-                    walk_blocks(r, kEntryZone, 0, i, detail->n_frames, [&](const LeafEntry &e) { check_zone(r, e, def, !structure_only, v); });
+                    walk_blocks(r, kEntryZone, 0, i, detail->n_frames, [&](const LeafEntry &e) {
+                        check_zone(r, e, def, !structure_only, v);
+                        meter.add(e);
+                    });
                 });
         }
         if (prefix && !structure_only) yyjson_mut_obj_add_uint(d, o, "verified_prefix", *prefix);
@@ -318,10 +351,13 @@ Report verify_file(const std::string &path, uss_open_intent intent, bool structu
             const std::string &id = v->head.def.id;
             yyjson_mut_obj_add_strncpy(d, o, "raster_id", id.data(), id.size());
             if (!structure_only) check_raster(r, *v);
+            meter.add(v->entry);
         });
         yyjson_mut_obj_add_bool(d, o, "passed", !p);
         if (p) report(*p);
     }
+
+    meter.finish();
 
     if (problems >= kMaxErrors) yyjson_mut_arr_add_str(d, warnings, "错误过多，只列出前 1000 个，其余内容没有继续检查");
 

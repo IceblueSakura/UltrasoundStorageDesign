@@ -38,7 +38,7 @@ template <class F> uss_status call(F &&body) noexcept {
 void arg(bool ok, const char *what) { require(ok, USS_ERR_INVALID_ARGUMENT, what); }
 template <class T> void sized(const T *p, const char *what) {
     arg(p != nullptr, what);
-    arg(p->struct_size >= sizeof(T), "struct_size 小于本库所知的结构长度");
+    arg(p->struct_size == sizeof(T), "struct_size 与本库的结构长度不符：头文件和库不配套");
 }
 void flags(u32 given, u32 known) { require(!(given & ~known), USS_ERR_UNSUPPORTED_FLAG, "含有本库不认识的标志位"); }
 std::string_view text(const char *p, u64 n) {
@@ -91,6 +91,7 @@ const char *uss_core_error_name(uss_status s) {
     case USS_ERR_INVALID_DEFINITION: return "INVALID_DEFINITION";
     case USS_ERR_NOT_FOUND: return "NOT_FOUND";
     case USS_ERR_OUT_OF_MEMORY: return "OUT_OF_MEMORY";
+    case USS_ERR_CANCELLED: return "CANCELLED";
     case USS_ERR_INTERNAL: return "INTERNAL";
     case USS_ERR_OUT_OF_RANGE: return "OUT_OF_RANGE";
     case USS_ERR_BUFFER_TOO_SMALL: return "BUFFER_TOO_SMALL";
@@ -250,6 +251,10 @@ uss_status uss_core_reader_file_info(uss_reader *r, uss_file_info *o) {
         o->active_scan = t.active_scan;
         o->raster_count = t.n_rasters;
         o->binds_source_content = (s.optional_features & kBindsSourceRoot) != 0;
+        o->format_major = s.format_major;
+        o->format_minor = s.format_minor;
+        std::copy(s.writer_version.begin(), s.writer_version.end() - 1, o->writer_version);
+        o->writer_version[sizeof o->writer_version - 1] = 0;
     });
 }
 
@@ -428,12 +433,19 @@ uss_status uss_core_reader_read_plane(uss_reader *r, uint32_t raster, uint32_t p
 
 /* 核验 */
 
-uss_status uss_core_verify_file(const char *path, uint32_t intent, uint32_t f, uss_report **out) {
+uss_status uss_core_verify_file(const char *path, const uss_verify_options *o, uss_report **out) {
     return call([&] {
         arg(path && out, "路径和输出指针不能为空");
         *out = nullptr;
-        flags(f, USS_VERIFY_STRUCTURE_ONLY);
-        *out = new uss_report{verify_file(path, intent_of(intent), f & USS_VERIFY_STRUCTURE_ONLY)};
+        uss_verify_options v{};
+        if (o) {
+            sized(o, "选项为空");
+            v = *o;
+        }
+        flags(v.flags, USS_VERIFY_STRUCTURE_ONLY);
+        VerifyProgress progress;
+        if (v.progress) progress = [&v](u64 done, u64 total) { return v.progress(v.progress_user, done, total) == 0; };
+        *out = new uss_report{verify_file(path, intent_of(v.intent), v.flags & USS_VERIFY_STRUCTURE_ONLY, progress)};
     });
 }
 int32_t uss_core_report_passed(const uss_report *r) { return r && r->impl.passed; }

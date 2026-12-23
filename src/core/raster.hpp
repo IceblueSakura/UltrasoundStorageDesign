@@ -32,6 +32,9 @@ struct RasterHead {
     static RasterHead decode(ByteView head, u64 payload_len);
 };
 
+// 核对状态、来源标志与来源 Scan 只含规定的取值；其他平面不检查。写入前与核验时共用。
+void check_plane_values(const RasterDef &d, const PlaneDef &p, ByteView values, uss_status err);
+
 // 编码全部平面，输入排列为 [行][列][分量]；状态不是“有效”的数值写 0。返回留出信封位置的整条 Record。
 Bytes encode_raster(RasterHead &head, std::span<const uss_input> planes, uss_compression compression, u64 &head_len);
 

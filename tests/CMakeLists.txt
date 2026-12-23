@@ -1,5 +1,3 @@
-find_package(doctest REQUIRED)
-
 # 测试直接编译核心源码，以便使用读写注入点和内部类型。
 add_library(uss_testing STATIC)
 foreach(source IN LISTS USS_SOURCES)
@@ -7,9 +5,7 @@ foreach(source IN LISTS USS_SOURCES)
 endforeach()
 uss_configure(uss_testing)
 target_include_directories(uss_testing PUBLIC ${CMAKE_SOURCE_DIR}/src/core)
-if(USS_XXHASH_INCLUDE)
-  target_include_directories(uss_testing SYSTEM PUBLIC ${USS_XXHASH_INCLUDE})
-endif()
+target_link_libraries(uss_testing PUBLIC uss_deps)
 target_compile_definitions(uss_testing PUBLIC USS_TESTING USS_STATIC)
 
 add_executable(uss_core_tests
@@ -49,7 +45,7 @@ if(Python3_FOUND)
   execute_process(COMMAND ${Python3_EXECUTABLE} -c "import numpy, lz4.block, zstandard, xxhash, resource"
     RESULT_VARIABLE missing OUTPUT_QUIET ERROR_QUIET)
 endif()
-if(Python3_FOUND AND missing EQUAL 0)
+if(Python3_FOUND AND missing EQUAL 0 AND NOT USS_SANITIZE) # Python 进程有地址空间上限，装不下带内存检查的库
   set(has_reference ON)
 else()
   set(has_reference OFF)
@@ -104,7 +100,7 @@ if(USS_DOTNET_TESTS)
     message(WARNING "没有 Mono，跳过 dotnet.net48.*")
   endif()
   foreach(framework IN LISTS frameworks)
-    foreach(case roundtrip pointers live failure recovery sidecar fixtures arguments)
+    foreach(case roundtrip pointers live failure recovery salvage sidecar verify fixtures arguments)
       set(name dotnet.${framework}.${case})
       add_test(NAME ${name} COMMAND ${run_${framework}} ${CMAKE_CURRENT_SOURCE_DIR}/fixtures ${case})
       set_tests_properties(${name} PROPERTIES FIXTURES_REQUIRED dotnet TIMEOUT 120

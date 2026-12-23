@@ -13,6 +13,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -51,7 +52,13 @@ inline u64 checked_mul(u64 a, u64 b) {
 inline bool in_range(u64 offset, u64 len, u64 limit) { return offset <= limit && len <= limit - offset; }
 constexpr u64 align_up(u64 v, u64 a) { return (v + a - 1) / a * a; }
 
+// 全部摘要都经过这里。模糊测试构建中恒为 0，使随机改写的内容能越过摘要核对，到达后面的解析代码。
+#if defined(USS_FUZZING)
+inline u64 xxh3(ByteView) { return 0; }
+#else
 inline u64 xxh3(ByteView b) { return XXH3_64bits(b.data(), b.size()); }
+#endif
+inline ByteView bytes_of(std::string_view s) { return {reinterpret_cast<const u8 *>(s.data()), s.size()}; }
 
 template <class T> T load(const u8 *p) {
     static_assert(std::is_trivially_copyable_v<T>);

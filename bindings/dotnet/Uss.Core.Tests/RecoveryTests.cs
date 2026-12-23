@@ -83,6 +83,73 @@ internal static class RecoveryTests
         sample.Matches(reader, 60);
     }
 
+    /// <summary>
+    /// 换目标另存：原文件停在某次刷新，手里还有其后的全部数据，停止后又收到尾部；新文件里每帧恰有一次。
+    /// </summary>
+    internal static void Salvage()
+    {
+        // 帧 0–3 已确认；4、5 分两批接收、共用一次结果不明的刷新；6 是停止后收到的尾部。
+        var sample = new Sample(7, 6);
+        foreach (int found in new[] { 4, 6 })
+        {
+            using TempFile original = new(), target = new();
+            using (UssWriter writer = UssWriter.Create(original.Path, """{"producer":{"system_name":"采集端"}}"""))
+            {
+                writer.BeginScan(Sample.Options());
+                sample.AppendTo(writer, 0, 4);
+                writer.Flush();
+                sample.AppendTo(writer, 4, 1);
+                sample.AppendTo(writer, 5, 1);
+                if (found == 6)
+                {
+                    writer.Flush(); // 实际写成了，但调用方没有收到结果
+                }
+            }
+            UssFile.RepairSeal(original.Path, -5); // 成功之后，看到的帧才确定已落盘
+            using (UssReader from = UssReader.Open(original.Path))
+            using (UssWriter to = UssWriter.Create(target.Path, from.GetJson(UssJsonKind.ContainerMeta)))
+            {
+                int kept = checked((int)from.GetScanInfo(0).FrameCount);
+                Check.Equal(found, kept, "原文件里可用的帧数");
+                to.BeginScan(new UssScanOptions(from.GetJson(UssJsonKind.ScanPublic), from.GetJson(UssJsonKind.ScanPattern)));
+                Copy(from, to, kept);
+                sample.AppendTo(to, kept, 7 - kept);
+                to.CompleteScan(UssEndStatus.UserStop);
+                to.Seal();
+            }
+            Check.That(UssFile.Verify(target.Path).Passed, "另存文件的核验");
+            using UssReader saved = UssReader.Open(target.Path);
+            Check.Equal(7L, saved.GetScanInfo(0).FrameCount, "另存后的帧数");
+            Check.Equal(UssEndStatus.UserStop, saved.GetScanInfo(0).EndStatus, "提前结束");
+            sample.Matches(saved, 7);
+        }
+    }
+
+    // 只用公开接口把前 count 帧搬到另一个文件，不需要知道各组各列的含义。
+    private static void Copy(UssReader from, UssWriter to, int count)
+    {
+        UssScanInfo scan = from.GetScanInfo(0);
+        var groups = new UssArray[scan.GroupCount];
+        for (int g = 0; g < groups.Length; ++g)
+        {
+            UssGroupInfo info = from.GetGroupInfo(0, g);
+            var data = new byte[(long)count * info.StreamCount * info.SampleCount * info.ElementSize];
+            var valid = new uint[count * ((info.StreamCount + 31) / 32)];
+            from.ReadWaves<byte>(new UssWaveRequest(0, g, 0, count), data, valid);
+            groups[g] = UssArray.From(data, valid);
+        }
+        var columns = new UssArray[scan.ColumnCount];
+        for (int c = 0; c < columns.Length; ++c)
+        {
+            UssColumnInfo info = from.GetColumnInfo(0, c);
+            var data = new byte[(long)count * info.SlotCount * info.Components * info.ElementSize];
+            var valid = new uint[count * ((info.SlotCount + 31) / 32)];
+            from.ReadColumn<byte>(0, c, 0, count, data, valid);
+            columns[c] = UssArray.From(data, valid);
+        }
+        to.Append(count, groups, columns);
+    }
+
     /// <summary>没有封存就中断：只读恢复、补封存，补封存可以重复。</summary>
     internal static void Recovery()
     {

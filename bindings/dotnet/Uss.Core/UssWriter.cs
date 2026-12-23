@@ -115,6 +115,7 @@ public sealed unsafe class UssWriter : IDisposable
 
     private static UssWriter Create(string path, string? sourcePath, string? containerMetaJson, Guid fileUuid)
     {
+        Native.EnsureCompatible();
         byte[] target = Native.ZeroTerminated(path, nameof(path));
         byte[]? source = sourcePath is null ? null : Native.ZeroTerminated(sourcePath, nameof(sourcePath));
         byte[] meta = Native.Encode(containerMetaJson ?? "", nameof(containerMetaJson));

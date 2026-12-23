@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <filesystem>
 #include <random>
 
 namespace uss {
@@ -134,8 +133,7 @@ void Writer::create(const std::string &path, std::string_view meta, Uuid uuid) {
     } catch (...) {
         // 文件由本次调用新建且从未交给调用方，移除后可直接重试。
         file_ = File();
-        std::error_code ignored;
-        std::filesystem::remove(std::filesystem::path(reinterpret_cast<const char8_t *>(path.c_str())), ignored);
+        File::remove(path);
         throw;
     }
 }
@@ -262,8 +260,7 @@ u32 Writer::add_raster(std::string_view json, std::span<const uss_input> planes,
         const PlaneDef &p = d.planes[i];
         if (!planes[i].data || planes[i].data_len != checked_mul(cells, u64(p.components) * p.elem_size)) fail(USS_ERR_INVALID_ARGUMENT, "平面“" + p.name + "”的数据长度不符");
         if (planes[i].valid) fail(USS_ERR_INVALID_ARGUMENT, "派生图用状态平面表示缺失，不接受位图");
-        const u8 *data = static_cast<const u8 *>(planes[i].data);
-        if (p.role == "status" && std::any_of(data, data + cells, [](u8 v) { return v > 5; })) fail(USS_ERR_INVALID_ARGUMENT, "状态平面含有未定义的取值");
+        check_plane_values(d, p, {static_cast<const u8 *>(planes[i].data), std::size_t(planes[i].data_len)}, USS_ERR_INVALID_ARGUMENT);
     }
     for (u32 v = 0; v < d.planes.size(); ++v) {
         if (d.planes[v].role != "value") continue;
@@ -336,7 +333,7 @@ u32 Writer::begin_scan(const ScanOptions &o) {
     guarded([&] {
         Bytes record(kEnvelopeSize + 32);
         Put(record.data() + kEnvelopeSize)(index)(u32(o.public_json.size()))(u32(o.pattern_json.size()))(u32(0))
-            (XXH3_64bits(o.public_json.data(), o.public_json.size()))(XXH3_64bits(o.pattern_json.data(), o.pattern_json.size()));
+            (xxh3(bytes_of(o.public_json)))(xxh3(bytes_of(o.pattern_json)));
         record.insert(record.end(), o.public_json.begin(), o.public_json.end());
         record.insert(record.end(), o.pattern_json.begin(), o.pattern_json.end());
         s.entry = append_record(kScanDef, 0, record, 8);

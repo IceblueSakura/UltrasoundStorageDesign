@@ -1,6 +1,7 @@
 // 跨进程测试，只使用公开的 C 接口：随机强制结束写进程后恢复；另一进程边写边读。
 #include "uss_core.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -236,11 +237,29 @@ std::string read_all(const std::string &path) {
 int kill_rounds(const std::string &self, const std::string &path, int rounds, uint32_t seed) {
     std::mt19937 rng(seed);
     int interrupted = 0;
+    // 进程启动与写入的快慢因机器和负载而异，所以按进度而不是按时间选择结束的时刻：先完整写一次，数出日志有多少行。
+    auto lines = [&](bool &sealed) {
+        const std::string log = read_all(path + ".log");
+        sealed = log.find("sealed") != std::string::npos;
+        return size_t(std::count(log.begin(), log.end(), '\n'));
+    };
+    bool complete = false;
+    std::filesystem::remove(path);
+    std::filesystem::remove(path + ".log");
+    REQUIRE(Child({self, "write", path, "1", "0"}).wait() == 0);
+    const size_t total_lines = lines(complete);
+    REQUIRE(complete);
     for (int round = 0; round < rounds; ++round) {
         std::filesystem::remove(path);
         std::filesystem::remove(path + ".log");
         Child child({self, "write", path, std::to_string(rng()), "0"});
-        std::this_thread::sleep_for(std::chrono::microseconds(rng() % 60000));
+        const size_t target = rng() % total_lines; // 0 行时还在启动或新建
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        for (bool ended = false; lines(ended) < target && !ended;) {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(rng() % 2000));
         child.kill();
         child.wait();
 
@@ -269,7 +288,10 @@ int kill_rounds(const std::string &self, const std::string &path, int rounds, ui
         }
         uss_core_reader_close(r);
         uss_report *report = nullptr;
-        OK(uss_core_verify_file(path.c_str(), USS_OPEN_RECOVER_READONLY, 0, &report));
+        uss_verify_options options{};
+        options.struct_size = sizeof options;
+        options.intent = USS_OPEN_RECOVER_READONLY;
+        OK(uss_core_verify_file(path.c_str(), &options, &report));
         REQUIRE(uss_core_report_passed(report));
         uss_core_report_free(report);
         REQUIRE(read_all(path) == before);
@@ -288,7 +310,7 @@ int kill_rounds(const std::string &self, const std::string &path, int rounds, ui
         uss_core_reader_close(r);
     }
     std::printf("%d 轮，其中 %d 轮在写入中途结束\n", rounds, interrupted);
-    REQUIRE(interrupted >= rounds / 4); // 时机过早或过晚都说明测试没有起作用
+    REQUIRE(interrupted >= rounds / 2); // 时机过早或过晚都说明测试没有起作用
     std::filesystem::remove(path);
     std::filesystem::remove(path + ".log");
     return 0;

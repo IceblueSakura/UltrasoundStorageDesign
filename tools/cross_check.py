@@ -44,7 +44,9 @@ Input = type("Input", (ct.Structure,), {"_fields_": [("data", P), ("data_len", U
 Batch = struct("Batch", ("groups_n", U32), ("columns_n", U32), ("reserved", U32), ("frames", U64), ("groups", ct.POINTER(Input)), ("columns", ct.POINTER(Input)))
 FileInfo = struct("FileInfo", ("lifecycle", U32), ("role", U32), ("failure_code", I32), ("uuid", U8 * 16), ("source_uuid", U8 * 16), ("commit_seq", U64),
                   ("size", U64), ("root_xxh3", U64), ("created", I64), ("committed", I64), ("regions", U32), ("sgroups", U32), ("scans", U32),
-                  ("completed", U32), ("active", I32), ("rasters", U32), ("binds", U32))
+                  ("completed", U32), ("active", I32), ("rasters", U32), ("binds", U32), ("format_major", U32), ("format_minor", U32),
+                  ("writer_version", ct.c_char * 32))
+VerifyOptions = struct("VerifyOptions", ("flags", U32), ("intent", U32), ("reserved", U32), ("progress", P), ("progress_user", P))
 ScanInfo = struct("ScanInfo", ("state", U32), ("end", U32), ("reason", I32), ("frames", U64), ("events", U32), ("groups", U32), ("streams", U32),
                   ("columns", U32), ("pattern_check", U32))
 GroupInfo = struct("GroupInfo", ("dtype", U32), ("width", U32), ("streams", U32), ("first", U32), ("samples", U32))
@@ -83,7 +85,7 @@ class Lib:
 
     def verify(self, path, intent=SEALED):
         report = P()
-        self("verify_file", str(path).encode(), U32(intent), U32(0), ct.byref(report))
+        self("verify_file", str(path).encode(), ct.byref(VerifyOptions(struct_size=ct.sizeof(VerifyOptions), intent=intent)), ct.byref(report))
         out = json.loads(self.dll.uss_core_report_json(report))
         self.dll.uss_core_report_free(report)
         return out

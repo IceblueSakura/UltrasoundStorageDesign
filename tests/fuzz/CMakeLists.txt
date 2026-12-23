@@ -1,0 +1,38 @@
+# 模糊测试，需要 Clang。用 tools/fuzz.sh 构建并运行；这里另登记几轮短测，防止目标本身失效。
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "USS_FUZZ 需要 Clang，例如 CXX=clang++ CC=clang")
+endif()
+set(checks -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+
+add_library(uss_fuzzing STATIC)
+foreach(source IN LISTS USS_SOURCES)
+  target_sources(uss_fuzzing PRIVATE ${CMAKE_SOURCE_DIR}/${source})
+endforeach()
+uss_configure(uss_fuzzing)
+target_include_directories(uss_fuzzing PUBLIC ${CMAKE_SOURCE_DIR}/src/core)
+target_link_libraries(uss_fuzzing PUBLIC uss_deps)
+target_compile_definitions(uss_fuzzing PUBLIC USS_FUZZING USS_STATIC)
+target_compile_options(uss_fuzzing PUBLIC ${checks} PRIVATE -fsanitize=fuzzer-no-link)
+target_link_options(uss_fuzzing PUBLIC ${checks})
+
+add_executable(uss_fuzz_seeds seeds.cpp)
+target_link_libraries(uss_fuzz_seeds PRIVATE uss_fuzzing doctest::doctest)
+set(seeds ${CMAKE_CURRENT_BINARY_DIR}/seeds)
+add_test(NAME fuzz.seeds COMMAND uss_fuzz_seeds ${seeds})
+set_tests_properties(fuzz.seeds PROPERTIES FIXTURES_SETUP fuzz_seeds)
+
+foreach(target file definition codec)
+  add_executable(uss_fuzz_${target} fuzz_${target}.cpp)
+  target_link_libraries(uss_fuzz_${target} PRIVATE uss_fuzzing)
+  target_compile_options(uss_fuzz_${target} PRIVATE -fsanitize=fuzzer)
+  target_link_options(uss_fuzz_${target} PRIVATE -fsanitize=fuzzer)
+  set(extra "")
+  if(target STREQUAL definition)
+    set(extra -dict=${seeds}/json.dict)
+  endif()
+  # 只读取初始样本，不往里写；内存超出即失败。
+  add_test(NAME fuzz.${target} COMMAND uss_fuzz_${target} -seed=1 -runs=20000 -max_len=65536 -rss_limit_mb=2048 -malloc_limit_mb=512
+    -artifact_prefix=${CMAKE_CURRENT_BINARY_DIR}/ ${extra} ${CMAKE_CURRENT_BINARY_DIR}/work-${target} ${seeds}/${target})
+  file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/work-${target})
+  set_tests_properties(fuzz.${target} PROPERTIES FIXTURES_REQUIRED fuzz_seeds TIMEOUT 300 ENVIRONMENT USS_FUZZ_SEEDS=${seeds}/${target})
+endforeach()

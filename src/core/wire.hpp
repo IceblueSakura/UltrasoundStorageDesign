@@ -8,6 +8,9 @@
 
 namespace uss {
 
+// 格式尚未冻结，只认完全相同的版本。
+inline constexpr u16 kFormatMajor = 0, kFormatMinor = 1;
+
 inline constexpr u64 kSlotSize = 4096;
 inline constexpr u64 kHeaderSize = 2 * kSlotSize;
 inline constexpr u64 kEnvelopeSize = 32;
@@ -17,7 +20,11 @@ inline constexpr u64 kRootPayload = 96;
 inline constexpr u64 kShardAlign = 4096;
 inline constexpr u64 kMaxJson = 64ull << 20;
 inline constexpr u64 kMaxHead = 256ull << 20;
-inline constexpr u64 kMaxBlockRaw = 1ull << 30;    // 单个 Shard 或列区
+#if defined(USS_FUZZING)
+inline constexpr u64 kMaxBlockRaw = 16ull << 20; // 免得时间都花在清零内存上
+#else
+inline constexpr u64 kMaxBlockRaw = 1ull << 30; // 单个 Shard 或列区
+#endif
 inline constexpr u64 kMaxSubchunkRaw = 16ull << 20;
 
 enum RecordType : u16 {
@@ -29,7 +36,7 @@ enum RecordType : u16 {
     kColumnZone = 0x0031,
     kRaster = 0x0040,
     kRoot = 0x0050,
-    kIndexPage = 0x0052,
+    kIndexPage = 0x0051,
 };
 
 // optional_features 的位：旁路绑定了主文件的内容指纹。
@@ -53,8 +60,8 @@ struct Slot {
     i64 committed_utc_ns = 0;
     i32 failure_code = 0;
     std::array<char, 32> writer_version{};
-    u16 format_major = 1;
-    u16 format_minor = 0;
+    u16 format_major = kFormatMajor;
+    u16 format_minor = kFormatMinor;
 
     std::array<u8, kSlotSize> encode() const;
 };
@@ -89,7 +96,7 @@ enum EntryKind : u16 {
     kEntryScan = 3,
     kEntryShard = 4,
     kEntryZone = 5,
-    kEntryRaster = 7,
+    kEntryRaster = 6,
 };
 
 inline constexpr std::size_t kDetailSize = 88;

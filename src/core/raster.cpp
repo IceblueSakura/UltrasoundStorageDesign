@@ -53,6 +53,17 @@ RasterHead RasterHead::decode(ByteView b, u64 payload_len) {
     return h;
 }
 
+void check_plane_values(const RasterDef &d, const PlaneDef &p, ByteView values, uss_status err) {
+    auto need = [&](bool ok, const char *what) { if (!ok) fail(err, "平面“" + p.name + "”" + what); };
+    if (p.role == "status") need(std::all_of(values.begin(), values.end(), [](u8 v) { return v <= 5; }), "含有未定义的状态");
+    if (p.role == "source_flags") need(std::all_of(values.begin(), values.end(), [](u8 v) { return v <= 7; }), "含有未定义的标志位");
+    if (p.role != "source_scan") return;
+    for (std::size_t i = 0; i < values.size(); i += 4) {
+        const u32 scan = load<u32>(values.data() + i);
+        need(scan == UINT32_MAX || std::any_of(d.sources.begin(), d.sources.end(), [&](auto &s) { return s.first == scan; }), "引用了没有列出的来源 Scan");
+    }
+}
+
 Bytes encode_raster(RasterHead &head, std::span<const uss_input> planes, uss_compression compression, u64 &head_len) {
     const RasterDef &d = head.def;
     if (d.tile_count() > kMaxHead / kTileSize) fail(USS_ERR_OUT_OF_RANGE, "瓦片过多，请增大瓦片尺寸");

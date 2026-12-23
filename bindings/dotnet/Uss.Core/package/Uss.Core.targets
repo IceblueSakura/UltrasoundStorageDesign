@@ -1,0 +1,11 @@
+<Project>
+  <!-- .NET Framework 不会自己到 runtimes 目录里找本机库，因此把 uss.dll 复制到输出目录。 -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../../runtimes/win-x64/native/uss.dll" Link="uss.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <!-- 32 位进程加载不了 64 位的 uss.dll；编译时就指出来，不留到运行时。 -->
+  <Target Name="UssCoreRequireX64" BeforeTargets="CoreCompile" Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">
+    <Error Condition="'$(PlatformTarget)' == 'x86' or ('$(PlatformTarget)' != 'x64' and '$(Prefer32Bit)' == 'true')"
+      Text="Uss.Core 只支持 64 位进程：请把 PlatformTarget 设为 x64。" />
+  </Target>
+</Project>

@@ -46,7 +46,12 @@ std::array<u8, kSlotSize> Slot::encode() const {
 }
 
 Slot read_authoritative_slot(const File &file, bool live, std::optional<Slot> *other) {
+#if defined(USS_FUZZING)
+    const int attempts = 1; // 没有写入者，不必等
+    (void)live;
+#else
     const int attempts = live ? 8 : 1;
+#endif
     for (int i = 0; i < attempts; ++i) {
         if (i) std::this_thread::sleep_for(std::chrono::milliseconds(i));
         // 先读槽再取长度：提交前数据已写入，长度只会更大。
@@ -59,7 +64,10 @@ Slot read_authoritative_slot(const File &file, bool live, std::optional<Slot> *o
         const bool first = a && (!b || a->commit_seq > b->commit_seq);
         const Slot s = first ? *a : *b;
         if (other) *other = first ? b : a;
-        if (s.format_major != 1) fail(USS_ERR_UNSUPPORTED_VERSION, "不支持容器主版本 " + std::to_string(s.format_major));
+        if (s.format_major != kFormatMajor || s.format_minor != kFormatMinor) {
+            auto name = [](u16 major, u16 minor) { return std::to_string(major) + "." + std::to_string(minor); };
+            fail(USS_ERR_UNSUPPORTED_VERSION, "文件格式是 " + name(s.format_major, s.format_minor) + "，本库只支持 " + name(kFormatMajor, kFormatMinor));
+        }
         if (s.required_features & ~kSupportedFeatures) fail(USS_ERR_UNSUPPORTED_FEATURE, "文件使用了本库不认识的必要能力");
         if (s.file_role != 1 && s.file_role != 2) fail(USS_ERR_CORRUPT_HEADER, "文件角色不合法");
         if (s.lifecycle > kSealedWithFailure) fail(USS_ERR_CORRUPT_HEADER, "生命周期状态不合法");

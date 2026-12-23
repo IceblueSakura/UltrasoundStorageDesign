@@ -1,14 +1,18 @@
 {
   description = "Ultrasound Storage SDK";
 
-  inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    systems.url = "github:nix-systems/default";
-  };
+  inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
-  outputs = { self, nixpkgs, systems }:
+  outputs = { self, nixpkgs }:
     let
-      eachSystem = nixpkgs.lib.genAttrs (import systems);
+      eachSystem = nixpkgs.lib.genAttrs [ "x86_64-linux" ];
+      inherit (nixpkgs) lib;
+      version = lib.trim (builtins.readFile ./VERSION);
+      # 编译与测试所需的源码
+      sdkSource = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [ ./CMakeLists.txt ./VERSION ./LICENSE ./NOTICE ./cmake ./include ./src ./cli ./tests ./tools ];
+      };
       sdkLibraries = pkgs: [ pkgs.lz4 pkgs.zstd pkgs.xxhash pkgs.yyjson pkgs.doctest ];
       # 独立参考实现所用的 Python
       referencePython = pkgs: pkgs.python3.withPackages (ps: [ ps.numpy ps.lz4 ps.zstandard ps.xxhash ]);
@@ -58,17 +62,6 @@
         rec {
           inherit (pkgs) hdf5 hdf5_2;
 
-          # Optional build from the archived local checkout (kept outside the parent Git index)
-          hdf5-local = pkgs.hdf5.overrideAttrs (old: {
-            src = pkgs.lib.cleanSourceWith {
-              src = ./archive/hdf5;
-              filter = path: type:
-                let base = baseNameOf path; in
-                !(type == "directory" && (base == ".git" || base == "build" || base == "result"))
-                && !(pkgs.lib.hasSuffix ".o" base || pkgs.lib.hasSuffix ".so" base || pkgs.lib.hasSuffix ".a" base);
-            };
-          });
-
           # Compression C libraries
           inherit (pkgs) c-blosc2 zstd lz4;
 
@@ -84,11 +77,8 @@
           # 存储 SDK：共享库、C 头文件和 uss-cli
           uss = pkgs.stdenv.mkDerivation {
             pname = "uss";
-            version = "0.1.0";
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [ ./CMakeLists.txt ./include ./src ./cli ./tests ./tools ];
-            };
+            inherit version;
+            src = sdkSource;
             nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.pkg-config ];
             nativeCheckInputs = [ (referencePython pkgs) ];
             cmakeFlags = [ "-DUSS_REFERENCE_TESTS=ON" ];
@@ -98,38 +88,14 @@
 
           default = uss;
         }
-        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-          # Windows x64 的 uss.dll 与 uss-cli.exe：MinGW 交叉编译，构建时在 Wine 里跑完测试。
-          uss-windows =
-            let
-              win = pkgs.pkgsCross.mingw-ucrt-x86_64;
-              static = lib: lib.overrideAttrs (old: {
-                cmakeFlags = (old.cmakeFlags or [ ]) ++ [ "-DBUILD_SHARED_LIBS=OFF" "-DBUILD_STATIC_LIBS=ON" ];
-              });
-            in
-            win.stdenv.mkDerivation {
-              pname = "uss-windows";
-              version = "0.1.0";
-              src = pkgs.lib.fileset.toSource {
-                root = ./.;
-                fileset = pkgs.lib.fileset.unions [ ./CMakeLists.txt ./include ./src ./cli ./tests ];
-              };
-              nativeBuildInputs = [ pkgs.cmake pkgs.ninja win.buildPackages.pkg-config pkgs.wineWow64Packages.minimal pkgs.util-linux ];
-              buildInputs = [ (static win.lz4) (win.zstd.override { static = true; }) (static win.yyjson) win.xxhash win.doctest ];
-              cmakeFlags = [ "-DUSS_REFERENCE_TESTS=OFF" ];
-              # Wine 不执行作业对象的内存上限，由外层的 prlimit 代替；测试程序启动时会验证它确实生效。
-              preConfigure = ''
-                export WINEPREFIX=$TMPDIR/wine WINEDEBUG=-all HOME=$TMPDIR LC_ALL=C.UTF-8
-                cmakeFlagsArray+=("-DCMAKE_CROSSCOMPILING_EMULATOR=$(command -v prlimit);--as=2147483648;$(command -v wine)")
-              '';
-              postBuild = ''
-                wineboot --init
-                ctest -j $NIX_BUILD_CORES --output-on-failure
-                wineserver -k
-              '';
-            };
+        // import ./packaging {
+          inherit pkgs version;
+          source = sdkSource;
+          referencePython = referencePython pkgs;
         }
       );
+
+      checks = eachSystem (system: { inherit (self.packages.${system}) uss uss-release; });
 
       devShells = eachSystem (system:
         let
@@ -157,6 +123,13 @@
             inputsFrom = [ self.devShells.${system}.default ];
             packages = [ pkgs.dotnet-sdk_10 pkgs.mono ];
             DOTNET_CLI_TELEMETRY_OPTOUT = "1";
+          };
+
+          # 模糊测试：tools/fuzz.sh
+          fuzz = pkgs.mkShell {
+            name = "uss-sdk-fuzz";
+            inputsFrom = [ self.devShells.${system}.default ];
+            packages = [ pkgs.clang ];
           };
 
           # 归档的 HDF5 性能实验所用环境

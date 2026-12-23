@@ -372,6 +372,45 @@ TEST_SUITE("hostile") {
             CHECK(status_of([&] { r.read_waves(q, out, nullptr, 0); }) == (align == kShardAlign ? USS_OK : USS_ERR_CORRUPT_DIRECTORY));
         }
     }
+    TEST_CASE("派生图的状态、来源标志或来源 Scan 超出规定：写入时拒绝，核验时报错") {
+        const std::string json = R"({"raster_id":"C1","source_scans":[{"scan_index":0,"scan_id":"S1"}],
+          "layout":{"type":"grid","height":1,"width":2,"tile_height":1,"tile_width":1,"crs_ref":"w",
+            "row_axis":{"name":"V","origin":0,"step":1,"unit":"mm"},"col_axis":{"name":"U","origin":0,"step":1,"unit":"mm"}},
+          "planes":[{"name":"amp","role":"value","dtype":"u8","unit":"x","quantity_kind":"amplitude"},{"name":"st","role":"status","dtype":"u8"},
+            {"name":"fl","role":"source_flags","dtype":"u8"},{"name":"sc","role":"source_scan","dtype":"u32"}]})";
+        TempFile main_path;
+        const Sample s = single_element("S1", {{"i16", 1, 32}});
+        {
+            Writer w(main_path.str(), "", {});
+            w.begin_scan(options(s));
+            Input::make(s, 4, 1).append_to(w, 0, 4);
+            w.complete_scan(USS_END_NORMAL, 0);
+            w.seal();
+        }
+        struct Case { u8 status, flags; u32 scan; bool ok; };
+        for (const Case c : {Case{5, 7, UINT32_MAX, true}, {1, 0, 0, true}, {6, 0, 0, false}, {1, 8, 0, false}, {1, 0, 1, false}}) {
+            CAPTURE(int(c.status));
+            CAPTURE(int(c.flags));
+            CAPTURE(c.scan);
+            const u8 amp[2] = {0, 0}, status[2] = {0, c.status}, bits[2] = {0, c.flags};
+            const u32 scan[2] = {UINT32_MAX, c.scan};
+            const std::vector<uss_input> planes{{amp, 2, nullptr, 0}, {status, 2, nullptr, 0}, {bits, 2, nullptr, 0}, {scan, 8, nullptr, 0}};
+            TempFile written, forged;
+            Writer w(written.str(), main_path.str(), "", {});
+            CHECK((status_of([&] { w.add_raster(json, planes, USS_COMPRESS_NONE); }) == USS_OK) == c.ok);
+            RasterHead head;
+            head.json = json, head.def = parse_raster_definition(json, USS_ERR_INVALID_DEFINITION);
+            u64 head_len = 0;
+            Bytes record = encode_raster(head, planes, USS_COMPRESS_NONE, head_len);
+            record.erase(record.begin(), record.begin() + kEnvelopeSize);
+            Forge f(2);
+            f.segmented({kEntryRaster, 0, 0, 0}, kRaster, record, u32(head_len), 0);
+            f.root.n_rasters = 1;
+            f.save(forged.str());
+            const Report report = verify_file(forged.str(), USS_OPEN_SEALED_ONLY, false);
+            CHECK_MESSAGE(report.passed == c.ok, report.json);
+        }
+    }
 
     TEST_CASE("许多目录条目指向同一张派生图：只读一次就发现，缓存的头段有上限") {
         RasterHead head;

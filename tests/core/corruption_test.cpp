@@ -129,6 +129,37 @@ TEST_SUITE("corruption") {
         CHECK(status_of([&] { Reader r(path.str(), USS_OPEN_RECOVER_READONLY); }) == USS_ERR_CORRUPT_HEADER);
     }
 
+    TEST_CASE("其他版本的格式被拒绝，并说明两边的版本") {
+        TempFile path;
+        const Sample s = single_element("S1", {{"i16", 1, 24}});
+        const Input in = Input::make(s, 20, 8);
+        {
+            Writer w(path.str(), "", {});
+            w.begin_scan(options(s));
+            in.append_to(w, 0, 20);
+            w.complete_scan(USS_END_NORMAL, 0);
+            w.seal();
+        }
+        const Bytes good = read_all(path.str());
+        for (auto [major, minor] : {std::pair<u16, u16>{kFormatMajor, u16(kFormatMinor - 1)}, {kFormatMajor, u16(kFormatMinor + 1)}, {1, 0}}) {
+            Bytes b = good;
+            for (u64 slot = 0; slot < 2; ++slot) {
+                u8 *p = b.data() + slot * kSlotSize;
+                store<u16>(p + 8, major);
+                store<u16>(p + 10, minor);
+                store<u64>(p + 248, xxh3({p, 248}));
+            }
+            write_all(path.str(), b);
+            try {
+                Reader r(path.str(), USS_OPEN_RECOVER_READONLY);
+                FAIL("应拒绝打开");
+            } catch (const Error &e) {
+                CHECK(e.status == USS_ERR_UNSUPPORTED_VERSION);
+                CHECK(std::string(e.what()).find(std::to_string(major) + "." + std::to_string(minor)) != std::string::npos);
+            }
+        }
+    }
+
     TEST_CASE("截短、空文件与无关文件报明确错误") {
         TempFile path;
         write_all(path.str(), Bytes{});

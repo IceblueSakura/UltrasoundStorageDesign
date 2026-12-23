@@ -1,4 +1,7 @@
 using System;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Uss;
 
@@ -17,6 +20,20 @@ public sealed class UssReport
 }
 
 /// <summary>
+/// 核验进度。
+/// </summary>
+public readonly struct UssVerifyProgress
+{
+    internal UssVerifyProgress(long done, long total) => (BytesDone, BytesTotal) = (done, total);
+
+    /// <summary>已核对的字节数。</summary>
+    public long BytesDone { get; }
+
+    /// <summary>应核对的字节数。</summary>
+    public long BytesTotal { get; }
+}
+
+/// <summary>
 /// 针对整个文件的操作。
 /// </summary>
 public static unsafe class UssFile
@@ -32,12 +49,46 @@ public static unsafe class UssFile
     /// <param name="path">文件路径。</param>
     /// <param name="intent">接受哪些状态的文件。</param>
     /// <param name="structureOnly">只核对目录、定义和各头段，不读波形与列数据。</param>
+    /// <param name="progress">接收进度，约每 50 毫秒一次，在调用核验的线程上执行。它抛出的异常会中止核验并原样传出。</param>
+    /// <param name="cancellationToken">取消核验，抛出 <see cref="OperationCanceledException"/>。</param>
     /// <returns>核验结果。</returns>
-    public static UssReport Verify(string path, UssOpenIntent intent = UssOpenIntent.SealedOnly, bool structureOnly = false)
+    public static UssReport Verify(string path, UssOpenIntent intent = UssOpenIntent.SealedOnly, bool structureOnly = false,
+        IProgress<UssVerifyProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        Native.EnsureCompatible();
+        cancellationToken.ThrowIfCancellationRequested();
+        ExceptionDispatchInfo? thrown = null;
+        // 异常不能穿过本机代码，先记下，等调用返回后再抛出。
+        Native.ProgressCallback callback = (_, done, total) =>
+        {
+            try
+            {
+                progress?.Report(new UssVerifyProgress((long)done, (long)total));
+            }
+            catch (Exception e)
+            {
+                thrown = ExceptionDispatchInfo.Capture(e);
+                return 1;
+            }
+            return cancellationToken.IsCancellationRequested ? 1 : 0;
+        };
         fixed (byte* p = Native.ZeroTerminated(path, nameof(path)))
         {
-            Native.Check(Native.uss_core_verify_file(p, Native.Unsigned((int)intent, nameof(intent)), structureOnly ? Native.VerifyStructureOnly : 0, out IntPtr report));
+            var options = new Native.VerifyOptions
+            {
+                StructSize = (uint)sizeof(Native.VerifyOptions),
+                Flags = structureOnly ? Native.VerifyStructureOnly : 0,
+                Intent = Native.Unsigned((int)intent, nameof(intent)),
+                Progress = progress is null && !cancellationToken.CanBeCanceled ? IntPtr.Zero : Marshal.GetFunctionPointerForDelegate(callback),
+            };
+            int status = Native.uss_core_verify_file(p, &options, out IntPtr report);
+            GC.KeepAlive(callback);
+            thrown?.Throw();
+            if (status == (int)UssStatus.Cancelled)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            Native.Check(status);
             try
             {
                 return new UssReport(Native.uss_core_report_passed(report) != 0, Native.Text(Native.uss_core_report_json(report)));
@@ -59,6 +110,7 @@ public static unsafe class UssFile
     /// <param name="failureCode">不为 0 的错误码，写入文件。</param>
     public static void RepairSeal(string path, int failureCode)
     {
+        Native.EnsureCompatible();
         fixed (byte* p = Native.ZeroTerminated(path, nameof(path)))
         {
             Native.Check(Native.uss_core_repair_seal(p, failureCode));

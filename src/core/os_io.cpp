@@ -39,12 +39,20 @@ constexpr u64 kMaxChunk = 1ull << 30;
     fail(s, std::string(what) + "失败，系统错误码 " + std::to_string(code));
 }
 HANDLE native(std::intptr_t h) { return reinterpret_cast<HANDLE>(h); }
-std::wstring widen(const std::string &path) {
+std::wstring native_path(const std::string &path) {
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), int(path.size()), nullptr, 0);
     if (n <= 0) fail(USS_ERR_INVALID_ARGUMENT, "路径不是合法的 UTF-8");
     std::wstring w(std::size_t(n), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, path.data(), int(path.size()), w.data(), n);
-    return w;
+    // 普通写法最长 260 个字符；更长的路径要写成 \\?\ 开头的完整路径。系统不再解释这种路径，所以先展开。
+    const DWORD size = GetFullPathNameW(w.c_str(), 0, nullptr, nullptr);
+    if (size < MAX_PATH || w.starts_with(L"\\\\?\\")) return w;
+    std::wstring full(size, L'\0');
+    const DWORD used = GetFullPathNameW(w.c_str(), size, full.data(), nullptr);
+    if (used == 0 || used >= size) return w;
+    full.resize(used);
+    if (full.starts_with(L"\\\\.\\")) return full;
+    return full.starts_with(L"\\\\") ? L"\\\\?\\UNC\\" + full.substr(2) : L"\\\\?\\" + full;
 }
 #else
 [[noreturn]] void fail_os(const char *what, int code) {
@@ -68,7 +76,7 @@ File &File::operator=(File &&o) noexcept {
 File::File(const std::string &path, Mode mode) {
     DWORD access = mode == Mode::Read ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE;
     DWORD create = mode == Mode::CreateNew ? CREATE_NEW : OPEN_EXISTING;
-    HANDLE h = CreateFileW(widen(path).c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, create,
+    HANDLE h = CreateFileW(native_path(path).c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, create,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
     if (h == INVALID_HANDLE_VALUE) fail_os("打开文件", GetLastError());
     handle_ = reinterpret_cast<std::intptr_t>(h);
@@ -134,6 +142,11 @@ void File::lock_writer() {
 }
 void File::sync_parent_directory(const std::string &) {
     // NTFS 的目录项随文件元数据日志提交，没有对应的目录同步调用。
+}
+void File::remove(const std::string &path) noexcept {
+    try {
+        DeleteFileW(native_path(path).c_str());
+    } catch (...) {}
 }
 
 #else
@@ -201,6 +214,7 @@ void File::sync_parent_directory(const std::string &path) {
     ::close(fd);
     if (rc != 0) fail_os("同步所在目录", code);
 }
+void File::remove(const std::string &path) noexcept { ::unlink(path.c_str()); }
 
 #endif
 

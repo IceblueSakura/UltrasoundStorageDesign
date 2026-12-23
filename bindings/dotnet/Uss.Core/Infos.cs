@@ -13,11 +13,13 @@ public readonly struct UssFileInfo
         Lifecycle = (UssLifecycle)f.Lifecycle;
         FileRole = (UssFileRole)f.FileRole;
         FailureCode = f.FailureCode;
-        fixed (byte* own = f.FileUuid, source = f.SourceFileUuid)
+        fixed (byte* own = f.FileUuid, source = f.SourceFileUuid, writer = f.WriterVersion)
         {
             FileUuid = Native.ReadUuid(own);
             SourceFileUuid = Native.ReadUuid(source);
+            WriterVersion = Native.Text(writer);
         }
+        FormatVersion = new Version(checked((int)f.FormatMajor), checked((int)f.FormatMinor));
         CommitSequence = checked((long)f.CommitSequence);
         CommittedFileSize = checked((long)f.CommittedFileSize);
         ContentFingerprint = f.RootXxh3;
@@ -82,6 +84,12 @@ public readonly struct UssFileInfo
 
     /// <summary>旁路是否绑定了主文件封存后的内容；没有绑定时只按文件标识配对。</summary>
     public bool BindsSourceContent { get; }
+
+    /// <summary>文件格式的版本。</summary>
+    public Version FormatVersion { get; }
+
+    /// <summary>最近一次提交所用的库，仅供查看。</summary>
+    public string WriterVersion { get; }
 }
 
 /// <summary>

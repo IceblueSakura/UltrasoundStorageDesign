@@ -1,4 +1,4 @@
-"""USS 单文件二进制格式（Wire Format 1.0-draft r2）的独立参考实现。
+"""USS 单文件二进制格式（格式 0.1）的独立参考实现。
 
 只依据格式规范写成，用来检查规范是否完整，并与其他实现互相核对。包含编解码函数、
 写主文件和旁路的 RefWriter、读取并逐条核对规则的 RefReader，以及命令行 verify 与 dump。
@@ -46,11 +46,12 @@ SCAN_HEAD, SHARD_HEAD = struct.Struct("<IIIIQQ"), struct.Struct("<IHBBQIIII")
 ZONE_HEAD, COL_ITEM = struct.Struct("<IHHQIIQ"), struct.Struct("<HBBB3xIIIIIIQQ")
 RASTER_HEAD, TILE = struct.Struct("<IIQ"), struct.Struct("<QIIQB7x")
 
+FORMAT = (0, 1)                                               # 尚未冻结，只认完全相同的版本
 ENV_MAGIC, DATA_START, PAGE_SIZE = 0x52535355, 8192, 4096
 T_META, T_REGION, T_SGROUP, T_SCAN, T_SHARD, T_ZONE, T_RASTER, T_ROOT, T_PAGE = (
-    0x10, 0x11, 0x12, 0x20, 0x30, 0x31, 0x40, 0x50, 0x52)
+    0x10, 0x11, 0x12, 0x20, 0x30, 0x31, 0x40, 0x50, 0x51)
 SEGMENTED = (T_SHARD, T_ZONE, T_RASTER)                       # 载荷分段校验的类型
-K_REGION, K_SGROUP, K_SCAN, K_SHARD, K_ZONE, K_RASTER = 1, 2, 3, 4, 5, 7
+K_REGION, K_SGROUP, K_SCAN, K_SHARD, K_ZONE, K_RASTER = 1, 2, 3, 4, 5, 6
 TYPE_OF_KIND = {K_REGION: T_REGION, K_SGROUP: T_SGROUP, K_SCAN: T_SCAN, K_SHARD: T_SHARD,
                 K_ZONE: T_ZONE, K_RASTER: T_RASTER}
 DETAIL_USED = {K_REGION: 0, K_SGROUP: 0, K_SCAN: 16, K_SHARD: 16, K_ZONE: 88, K_RASTER: 16}
@@ -516,7 +517,7 @@ class RefWriter:
         self.regions, self.sgroups, self.scans, self.rasters = [], [], [], []
         role, main, main_root = (2, *source) if source else (1, bytes(16), None)
         self.base = dict(zip(SLOT_FIELDS, (
-            b"USSF0001", 1, 0, role, 0, 0, 0, file_uuid.bytes, main, 0, int(main_root is not None), 0, 0, 0,
+            b"USSF0001", *FORMAT, role, 0, 0, 0, file_uuid.bytes, main, 0, int(main_root is not None), 0, 0, 0,
             main_root or 0, clock(0), 0, 0, 0, writer_version.encode()[:32], bytes(88))))
         self.meta_off, _, self.meta_hdr = self._append(T_META, dump_json(meta or {}))
         self._commit()
@@ -855,7 +856,7 @@ class RefReader:
         """选定槽之后的核对：版本、能力位、角色、打开意图、是否截断。"""
         self.slot_index, size = (h["commit_seq"] - 1) % 2, os.fstat(self.f.fileno()).st_size
         where = f"槽 {self.slot_index}"
-        need(h["format_major"] == 1, where, f"不支持主版本 {h['format_major']}")
+        need((h["format_major"], h["format_minor"]) == FORMAT, where, f"不支持格式版本 {h['format_major']}.{h['format_minor']}")
         need(h["required_features"] == 0, where, f"有不认识的必要能力位 0x{h['required_features']:x}")
         need(h["file_role"] in (1, 2) and (h["file_role"] == 2) == any(h["source_file_uuid"]), where, "file_role 或 source_file_uuid 不合法")
         need(h["lifecycle"] in (0, 1, 2) and (h["lifecycle"] == 2 or h["failure_code"] == 0), where, "lifecycle 或 failure_code 不合法")

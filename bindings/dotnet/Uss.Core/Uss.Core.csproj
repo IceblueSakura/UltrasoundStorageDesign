@@ -3,9 +3,33 @@
     <TargetFrameworks>net10.0;net48</TargetFrameworks>
     <RootNamespace>Uss</RootNamespace>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <DebugType>embedded</DebugType>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <PackageReference Include="System.Memory" Version="4.6.3" />
+  </ItemGroup>
+
+  <!-- 打包须给出两个平台本机库所在的目录，见 packaging/default.nix -->
+  <PropertyGroup Condition="'$(UssNativeDir)' != ''">
+    <IsPackable>true</IsPackable>
+    <Authors>IceblueSakura</Authors>
+    <Copyright>Copyright 2026 IceblueSakura</Copyright>
+    <Description>超声检测采集数据的单文件存储（.uss）：连续写入、边写边读、封存、核验与恢复。含 Windows x64 与 Linux x64 本机库。</Description>
+    <PackageTags>ultrasonic;ndt;storage;waveform</PackageTags>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/IceblueSakura/UltrasoundStorageDesign</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/IceblueSakura/UltrasoundStorageDesign</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UssNativeDir)' != ''">
+    <None Include="$(UssNativeDir)/linux-x64/libuss.so" Pack="true" PackagePath="runtimes/linux-x64/native/" />
+    <None Include="$(UssNativeDir)/win-x64/uss.dll" Pack="true" PackagePath="runtimes/win-x64/native/" />
+    <None Include="$(UssNativeDir)/linux-x64/THIRD_PARTY_NOTICES.txt" Pack="true" PackagePath="runtimes/linux-x64/" />
+    <None Include="$(UssNativeDir)/win-x64/THIRD_PARTY_NOTICES.txt" Pack="true" PackagePath="runtimes/win-x64/" />
+    <None Include="package/Uss.Core.targets" Pack="true" PackagePath="build/net48/;buildTransitive/net48/" />
+    <None Include="package/README.md" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)../../../NOTICE" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

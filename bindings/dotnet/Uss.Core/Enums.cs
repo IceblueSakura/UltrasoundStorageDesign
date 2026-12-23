@@ -19,6 +19,8 @@ public enum UssStatus
     NotFound = 104,
     /// <summary>内存不足，不说明文件有误。</summary>
     OutOfMemory = 105,
+    /// <summary>调用方取消了操作。</summary>
+    Cancelled = 106,
     /// <summary>库内部错误。</summary>
     Internal = 199,
     /// <summary>序号或范围越界。</summary>
@@ -37,7 +39,7 @@ public enum UssStatus
     NoSpace = 303,
     /// <summary>文件不存在。</summary>
     FileNotFound = 304,
-    /// <summary>不支持的格式主版本。</summary>
+    /// <summary>不支持的格式版本。</summary>
     UnsupportedVersion = 400,
     /// <summary>文件要求本库没有的能力。</summary>
     UnsupportedFeature = 401,

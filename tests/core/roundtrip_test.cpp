@@ -1,5 +1,8 @@
 #include "support.hpp"
 
+#include <chrono>
+#include <thread>
+
 using namespace uss;
 using namespace uss::test;
 
@@ -28,6 +31,79 @@ TEST_SUITE("roundtrip") {
             const Report report = verify_file(path.str(), USS_OPEN_SEALED_ONLY, false);
             CHECK_MESSAGE(report.passed, report.json);
         }
+    }
+
+    TEST_CASE("核验报告进度，并可中途取消") {
+        TempFile path;
+        const Sample s = single_element("S1", {{"i16", 2, 500}});
+        const Input in = Input::make(s, 400, 3);
+        {
+            Writer w(path.str(), "", {});
+            w.begin_scan(options(s));
+            in.append_to(w, 0, 400);
+            w.complete_scan(USS_END_NORMAL, 0);
+            w.seal();
+        }
+        std::vector<u64> seen;
+        u64 size = 0;
+        const Report report = verify_file(path.str(), USS_OPEN_SEALED_ONLY, false, [&](u64 done, u64 total) {
+            // 停留得比汇报间隔长，使每个数据块都汇报一次。
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            seen.push_back(done);
+            size = total;
+            return true;
+        });
+        CHECK(report.passed);
+        CHECK(size == read_all(path.str()).size());
+        CHECK(seen.size() > 2);
+        CHECK(seen.front() == 0);
+        CHECK(seen.back() == size);
+        CHECK(std::is_sorted(seen.begin(), seen.end()));
+        for (std::size_t stop = 0; stop < seen.size(); ++stop) {
+            std::size_t calls = 0;
+            CHECK(status_of([&] {
+                verify_file(path.str(), USS_OPEN_SEALED_ONLY, false, [&](u64, u64) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                    return calls++ != stop;
+                });
+            }) == USS_ERR_CANCELLED);
+            CHECK(calls == stop + 1);
+        }
+    }
+
+    TEST_CASE("超过 260 个字符的路径") {
+        // Windows 的普通写法限 260 个字符；本库自行换成长路径写法，测试代码也要这样建立目录。
+        std::filesystem::path root = std::filesystem::temp_directory_path() / ("uss-long-" + std::to_string(process_id()));
+        std::filesystem::path dir = root;
+        while (dir.u8string().size() < 400) dir /= std::string(60, 'd');
+#if defined(_WIN32)
+        const std::wstring prefix = L"\\\\?\\";
+        for (std::filesystem::path p = root; p != dir; p /= std::string(60, 'd')) std::filesystem::create_directory(prefix + p.wstring());
+        std::filesystem::create_directory(prefix + dir.wstring());
+        root = prefix + root.wstring();
+#else
+        std::filesystem::create_directories(dir);
+#endif
+        const std::u8string name = (dir / native_path("波形.uss")).u8string();
+        const std::string path(name.begin(), name.end());
+        const Sample s = single_element("S1", {{"i16", 1, 24}});
+        const Input in = Input::make(s, 20, 8);
+        // 建到一半失败时，已建的文件要能删掉，路径可以再用。
+        CHECK(status_of([&] { Writer w(path, path + ".none", "", {}); }) == USS_ERR_FILE_NOT_FOUND);
+        {
+            Writer w(path, "", {});
+            CHECK(status_of([&] { Writer again(path, "", {}); }) == USS_ERR_ALREADY_EXISTS);
+            w.begin_scan(options(s));
+            in.append_to(w, 0, 20);
+            w.complete_scan(USS_END_NORMAL, 0);
+            w.seal();
+        }
+        {
+            Reader r(path, USS_OPEN_SEALED_ONLY);
+            CHECK(in.matches(r, 0, 20));
+        }
+        std::error_code ignored;
+        std::filesystem::remove_all(root, ignored);
     }
 
     TEST_CASE("任意分块参数和任意选择与直接切片一致") {

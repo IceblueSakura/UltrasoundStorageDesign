@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 
 namespace Uss.Tests;
 
@@ -25,7 +27,32 @@ internal static class InteropTests
         }
         using UssReader reader = UssReader.Open(Path.Combine(directory, "single.uss"));
         Check.Equal(new Guid("018f0000-0000-7000-8000-000000000001"), reader.GetFileInfo().FileUuid, "样例的文件标识");
-        Check.Equal("0.1.0", UssFile.LibraryVersion, "本机库版本");
+        Check.Equal(typeof(UssFile).Assembly.GetName().Version!.ToString(3), UssFile.LibraryVersion, "本机库与绑定的版本");
+        Check.Equal(new Version(0, 1), reader.GetFileInfo().FormatVersion, "格式版本");
+        Check.Equal("uss_ref.py", reader.GetFileInfo().WriterVersion, "写入库");
+    }
+
+    /// <summary>核验报告进度，可以取消；回调里的异常原样传出。</summary>
+    internal static void VerifyProgress()
+    {
+        using var file = new TempFile();
+        new Sample(300, 8).WriteSealed(file.Path);
+        var seen = new List<UssVerifyProgress>();
+        Check.That(UssFile.Verify(file.Path, progress: new Direct(seen.Add)).Passed, "带进度的核验");
+        Check.That(seen.Count >= 2 && seen[0].BytesDone == 0, "开始时报告一次");
+        Check.Equal(new FileInfo(file.Path).Length, seen[seen.Count - 1].BytesTotal, "总数是文件长度");
+        Check.Equal(seen[seen.Count - 1].BytesTotal, seen[seen.Count - 1].BytesDone, "结束时已全部核对");
+        using var cancel = new CancellationTokenSource();
+        Check.Throws<OperationCanceledException>(() => UssFile.Verify(file.Path, progress: new Direct(_ => cancel.Cancel()), cancellationToken: cancel.Token), "中途取消");
+        Check.Throws<OperationCanceledException>(() => UssFile.Verify(file.Path, cancellationToken: cancel.Token), "开始前已取消");
+        Check.Throws<CheckException>(() => UssFile.Verify(file.Path, progress: new Direct(_ => throw new CheckException("回调"))), "回调抛出异常");
+        Check.That(UssFile.Verify(file.Path, structureOnly: true).Passed, "取消之后仍可核验");
+    }
+
+    /// <summary>在调用线程上直接执行；<see cref="Progress{T}"/> 会转到线程池，次序不定。</summary>
+    private sealed class Direct(Action<UssVerifyProgress> action) : IProgress<UssVerifyProgress>
+    {
+        public void Report(UssVerifyProgress value) => action(value);
     }
 
     /// <summary>不成立的参数得到明确的异常，而且不影响之后的调用。</summary>

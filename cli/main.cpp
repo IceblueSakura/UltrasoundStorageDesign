@@ -15,7 +15,10 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <io.h>
 #  include <shellapi.h>
+#else
+#  include <unistd.h>
 #endif
 
 namespace {
@@ -32,6 +35,7 @@ int usage() {
                "  uss-cli verify  <文件> [--structure-only]    核验已封存文件，输出 JSON 报告\n"
                "  uss-cli recover <文件> [--structure-only]    只读诊断未封存文件，输出 JSON 报告\n"
                "  uss-cli recover <文件> --repair-seal <错误码> 为没有写者的未封存文件补封存（会修改头部）\n"
+               "  uss-cli --version                            显示库的版本\n"
                "退出码：0 通过，1 核验未通过，2 用法或读写错误\n",
                stderr);
     return kExitError;
@@ -66,7 +70,8 @@ int inspect(const char *path) {
     static const char *dtype[] = {"?", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"};
     static const char *scope[] = {"每帧", "每次发射", "每路"};
     const bool sidecar = f.file_role == 2;
-    std::printf("文件标识  %s\n类型      %s\n", uuid_text(f.file_uuid).c_str(), sidecar ? "旁路（派生图）" : "采集主文件");
+    std::printf("文件标识  %s\n格式      %u.%u，由 %s 写入\n类型      %s\n", uuid_text(f.file_uuid).c_str(), f.format_major, f.format_minor, f.writer_version,
+                sidecar ? "旁路（派生图）" : "采集主文件");
     if (sidecar) std::printf("主文件    %s%s\n", uuid_text(f.source_file_uuid).c_str(), f.binds_source_content ? "" : "（只按标识配对，没有绑定内容）");
     std::printf("状态      %s", lifecycle[f.lifecycle]);
     if (f.lifecycle == 2) std::printf("，错误码 %d", f.failure_code);
@@ -108,18 +113,51 @@ int inspect(const char *path) {
     return 0;
 }
 
+// 只在终端上显示进度，重定向时不输出。
+bool on_terminal() {
+#if defined(_WIN32)
+    return _isatty(_fileno(stderr)) != 0;
+#else
+    return isatty(STDERR_FILENO) != 0;
+#endif
+}
+int32_t show_progress(void *, uint64_t done, uint64_t total) {
+    constexpr double gb = 1e9;
+    if (done < total) std::fprintf(stderr, "\r已核对 %.1f / %.1f GB", double(done) / gb, double(total) / gb);
+    else std::fputs("\r                                        \r", stderr);
+    return 0;
+}
+
 int verify(const char *path, uint32_t intent, uint32_t flags) {
+    uss_verify_options o{};
+    o.struct_size = sizeof o;
+    o.intent = intent;
+    o.flags = flags;
+    if (on_terminal()) o.progress = show_progress;
     uss_report *raw = nullptr;
-    if (uss_status s = uss_core_verify_file(path, intent, flags, &raw)) return error("无法核验", s);
+    if (uss_status s = uss_core_verify_file(path, &o, &raw)) return error("无法核验", s);
     std::unique_ptr<uss_report, FreeReport> r(raw);
     std::puts(uss_core_report_json(raw));
     return uss_core_report_passed(raw) ? 0 : kExitFailed;
 }
 
+// Windows 控制台按代码页解释输出。运行期间改用 UTF-8，退出时还原，不影响用户的控制台。
+struct Utf8Console {
+#if defined(_WIN32)
+    UINT before = GetConsoleOutputCP();
+    Utf8Console() { SetConsoleOutputCP(CP_UTF8); }
+    ~Utf8Console() {
+        std::fflush(stdout);
+        std::fflush(stderr);
+        if (before) SetConsoleOutputCP(before);
+    }
+    Utf8Console(const Utf8Console &) = delete;
+#endif
+};
+
 // 命令行参数，一律为 UTF-8。Windows 的 argv 按系统代码页转换，会丢掉中文路径，因此改从宽字符命令行取得。
 std::vector<std::string> arguments([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 #if defined(_WIN32)
-    SetConsoleOutputCP(CP_UTF8);
     std::vector<std::string> out;
     int n = 0;
     LPWSTR *wide = CommandLineToArgvW(GetCommandLineW(), &n);
@@ -140,7 +178,9 @@ std::vector<std::string> arguments([[maybe_unused]] int argc, [[maybe_unused]] c
 } // namespace
 
 int main(int argc, char **argv) {
+    [[maybe_unused]] const Utf8Console console;
     const std::vector<std::string> args = arguments(argc, argv);
+    if (args.size() == 2 && args[1] == "--version") return std::printf("uss %s\n", uss_core_version()), 0;
     if (args.size() < 3) return usage();
     const std::string &command = args[1];
     const char *path = args[2].c_str();

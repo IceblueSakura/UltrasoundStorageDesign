@@ -1,8 +1,14 @@
 cmake_minimum_required(VERSION 3.25)
-project(uss VERSION 0.1.0 LANGUAGES CXX C)
+file(STRINGS VERSION USS_VERSION LIMIT_COUNT 1) # 库、命令行与 .NET 绑定共用的版本号
+project(uss VERSION ${USS_VERSION} LANGUAGES CXX C
+  DESCRIPTION "Single-file storage for ultrasonic testing data"
+  HOMEPAGE_URL "https://github.com/IceblueSakura/UltrasoundStorageDesign")
 
 option(USS_BUILD_TESTS "构建测试" ON)
 option(USS_SANITIZE "启用 AddressSanitizer 与 UndefinedBehaviorSanitizer" OFF)
+option(USS_FUZZ "构建模糊测试，需要 Clang" OFF)
+option(USS_BUNDLED_DEPS "下载固定版本的第三方源码并静态编译，而不用系统里的库" ${MSVC})
+set(USS_DEPS_DIR "" CACHE PATH "已下载好的第三方源码包所在目录，文件名为 名称-版本.tar.gz；留空则联网下载")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,12 +42,7 @@ if(MINGW)
   add_link_options(-static) # 编译器自带的运行库也链接进来，交付时只有一个 uss.dll
 endif()
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4>=1.9)
-pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd>=1.5)
-pkg_check_modules(YYJSON REQUIRED IMPORTED_TARGET yyjson>=0.8)
-pkg_check_modules(XXHASH REQUIRED IMPORTED_TARGET libxxhash>=0.8)
-get_target_property(USS_XXHASH_INCLUDE PkgConfig::XXHASH INTERFACE_INCLUDE_DIRECTORIES)
+include(cmake/Dependencies.cmake)
 
 set(USS_SOURCES
   src/core/blocks.cpp
@@ -57,11 +58,8 @@ set(USS_SOURCES
   src/core/writer.cpp)
 
 function(uss_configure target)
-  target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src/core)
-  if(USS_XXHASH_INCLUDE)
-    target_include_directories(${target} SYSTEM PRIVATE ${USS_XXHASH_INCLUDE}) # 只用头文件
-  endif()
-  target_link_libraries(${target} PRIVATE PkgConfig::LZ4 PkgConfig::ZSTD PkgConfig::YYJSON)
+  target_include_directories(${target} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include> PRIVATE ${PROJECT_SOURCE_DIR}/src/core)
+  target_link_libraries(${target} PRIVATE uss_deps)
   target_compile_definitions(${target} PRIVATE USS_VERSION="${PROJECT_VERSION}")
 endfunction()
 
@@ -74,18 +72,43 @@ if(UNIX)
   set_target_properties(uss PROPERTIES LINK_DEPENDS "${CMAKE_SOURCE_DIR}/src/core/exports.map")
 endif()
 if(WIN32)
-  set_target_properties(uss PROPERTIES PREFIX "") # 各编译器都产出 uss.dll
+  set_target_properties(uss PROPERTIES PREFIX "" IMPORT_PREFIX "" IMPORT_SUFFIX ".lib") # 各编译器都产出 uss.dll 与 uss.lib
 endif()
-set_target_properties(uss PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0)
-
-add_executable(uss-cli cli/main.cpp)
-target_link_libraries(uss-cli PRIVATE uss)
+# 接口冻结（1.0）之前，次版本不同即不能混用；写进动态库的兼容名，装错版本时加载就会失败。
+if(PROJECT_VERSION_MAJOR EQUAL 0)
+  set(soversion ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
+else()
+  set(soversion ${PROJECT_VERSION_MAJOR})
+endif()
+set_target_properties(uss PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${soversion})
 
 include(GNUInstallDirs)
-install(TARGETS uss uss-cli)
+add_executable(uss-cli cli/main.cpp)
+target_link_libraries(uss-cli PRIVATE uss)
+if(UNIX)
+  file(RELATIVE_PATH lib_from_bin ${CMAKE_INSTALL_FULL_BINDIR} ${CMAKE_INSTALL_FULL_LIBDIR})
+  set_target_properties(uss-cli PROPERTIES INSTALL_RPATH "$ORIGIN/${lib_from_bin}") # 解压到任何位置都能运行
+endif()
+
+include(CMakePackageConfigHelpers)
+set(package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/uss)
+install(TARGETS uss EXPORT ussTargets)
+install(TARGETS uss-cli)
 install(FILES include/uss_core.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT ussTargets NAMESPACE uss:: DESTINATION ${package_dir})
+configure_package_config_file(cmake/ussConfig.cmake.in ussConfig.cmake INSTALL_DESTINATION ${package_dir})
+write_basic_package_version_file(ussConfigVersion.cmake COMPATIBILITY SameMinorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/ussConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/ussConfigVersion.cmake DESTINATION ${package_dir})
+# 都写成相对 uss.pc 自身的位置，解压到哪里都能用。
+file(RELATIVE_PATH USS_PC_INCLUDEDIR ${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig ${CMAKE_INSTALL_FULL_INCLUDEDIR})
+configure_file(cmake/uss.pc.in uss.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/uss.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 if(USS_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+if(USS_FUZZ)
+  enable_testing()
+  add_subdirectory(tests/fuzz)
 endif()

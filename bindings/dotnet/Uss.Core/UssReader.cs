@@ -85,6 +85,7 @@ public sealed unsafe class UssReader : IDisposable
     /// <returns>读者。</returns>
     public static UssReader Open(string path, UssOpenIntent intent = UssOpenIntent.SealedOnly)
     {
+        Native.EnsureCompatible();
         fixed (byte* p = Native.ZeroTerminated(path, nameof(path)))
         {
             Native.Check(Native.uss_core_reader_open(p, Native.Unsigned((int)intent, nameof(intent)), out ReaderHandle handle));
