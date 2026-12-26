@@ -40,6 +40,7 @@ using (UssWriter writer = UssWriter.Create(path, """{"producer":{"system_name":"
     }
     writer.CompleteScan();
     writer.Seal();
+    writer.Close();
 }
 
 UssReport report = UssFile.Verify(path);

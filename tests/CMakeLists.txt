@@ -31,6 +31,13 @@ add_executable(uss_c_smoke core/c_smoke.c)
 target_link_libraries(uss_c_smoke PRIVATE uss)
 add_test(NAME c_api.smoke COMMAND uss_c_smoke ${CMAKE_CURRENT_BINARY_DIR}/c_smoke.uss)
 
+if(UNIX AND NOT USS_SANITIZE)
+  add_library(uss_close_fail_shim SHARED core/close_fail_shim.c)
+  target_link_libraries(uss_close_fail_shim PRIVATE ${CMAKE_DL_LIBS})
+  add_test(NAME c_api.close_fail COMMAND uss_c_smoke --close-fail ${CMAKE_CURRENT_BINARY_DIR}/c_close_fail)
+  set_tests_properties(c_api.close_fail PROPERTIES ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:uss_close_fail_shim>;USS_TEST_CLOSE_FAIL_BY_SUFFIX=1")
+endif()
+
 # 跨进程：边写边读，以及随机强制结束写进程；后者按种子分成几份并行。
 add_executable(uss_process_test core/process_test.cpp)
 target_link_libraries(uss_process_test PRIVATE uss)
@@ -106,6 +113,13 @@ if(USS_DOTNET_TESTS)
       set_tests_properties(${name} PROPERTIES FIXTURES_REQUIRED dotnet TIMEOUT 120
         ENVIRONMENT_MODIFICATION "${library_path}=path_list_prepend:$<TARGET_FILE_DIR:uss>")
     endforeach()
+    if(UNIX AND NOT USS_SANITIZE)
+      set(close_name dotnet.${framework}.close_failure)
+      add_test(NAME ${close_name} COMMAND ${run_${framework}} ${CMAKE_CURRENT_SOURCE_DIR}/fixtures close_failure)
+      set_tests_properties(${close_name} PROPERTIES FIXTURES_REQUIRED dotnet TIMEOUT 120
+        ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:uss_close_fail_shim>;USS_TEST_CLOSE_FAIL_BY_SUFFIX=1"
+        ENVIRONMENT_MODIFICATION "${library_path}=path_list_prepend:$<TARGET_FILE_DIR:uss>")
+    endif()
   endforeach()
 endif()
 

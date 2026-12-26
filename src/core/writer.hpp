@@ -36,6 +36,7 @@ public:
     void cancel_empty_scan(i32 reason);
     void seal();
     void seal_with_failure(i32 code);
+    void close();
     void progress(uss_writer_progress &out) const;
 
 private:

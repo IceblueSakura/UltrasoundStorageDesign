@@ -17,6 +17,7 @@ internal static class Program
         ["pointers"] = _ => WriteReadTests.Pointers(),
         ["live"] = _ => WriteReadTests.Live(),
         ["failure"] = _ => RecoveryTests.WriteFailure(),
+        ["close_failure"] = _ => RecoveryTests.CloseFailure(),
         ["recovery"] = _ => RecoveryTests.Recovery(),
         ["salvage"] = _ => RecoveryTests.Salvage(),
         ["sidecar"] = _ => SidecarTests.Sidecar(),

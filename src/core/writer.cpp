@@ -613,6 +613,11 @@ void Writer::seal_with_failure(i32 code) {
     guarded([&] { publish_seal(kSealedWithFailure, code); });
 }
 
+void Writer::close() {
+    source_.reset();
+    file_.close();
+}
+
 void Writer::progress(uss_writer_progress &o) const {
     o.state = u32(state_);
     o.publish = u32(publish_);

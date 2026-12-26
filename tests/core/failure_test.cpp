@@ -212,6 +212,62 @@ TEST_SUITE("failure") {
             CHECK(std::filesystem::exists(native_path(path.str())) == (s == USS_OK));
         }
     }
+
+    TEST_CASE("关闭写者时底层关闭报错：返回明确错误码、写入错误说明并释放句柄与写者锁") {
+        CHECK(uss_core_writer_close(nullptr) == USS_OK);
+        CHECK(std::string(uss_core_last_error()).empty());
+
+        const Workload load;
+        for (const uss_status injected : {USS_ERR_IO, USS_ERR_NO_SPACE}) {
+            CAPTURE(injected);
+            TempFile path;
+            uss_writer *w = nullptr;
+            REQUIRE(uss_core_writer_create(path.str().c_str(), nullptr, &w) == USS_OK);
+            const ScanOptions o = options(load.sample);
+            uss_scan_options so{};
+            so.struct_size = sizeof so;
+            so.public_json = o.public_json.data();
+            so.public_len = o.public_json.size();
+            so.pattern_json = o.pattern_json.data();
+            so.pattern_len = o.pattern_json.size();
+            REQUIRE(uss_core_writer_begin_scan(w, &so, nullptr) == USS_OK);
+            std::vector<uss_input> groups, columns;
+            for (std::size_t i = 0; i < load.input.waves.size(); ++i) {
+                const u64 b = load.input.def.groups[i].frame_bytes(), n = row_words(load.input.def.groups[i].streams);
+                groups.push_back({load.input.waves[i].data(), b, load.input.wave_valid[i].data(), n * 4});
+            }
+            for (std::size_t i = 0; i < load.input.columns.size(); ++i) {
+                const u64 b = load.input.def.columns[i].frame_bytes(), n = row_words(load.input.def.columns[i].slots);
+                const bool nullable = load.input.def.columns[i].nullable;
+                columns.push_back({load.input.columns[i].data(), b, nullable ? load.input.column_valid[i].data() : nullptr, nullable ? n * 4 : 0});
+            }
+            const uss_batch batch{sizeof batch, u32(groups.size()), u32(columns.size()), 0, 1, groups.data(), columns.data()};
+            REQUIRE(uss_core_writer_append(w, &batch) == USS_OK);
+            REQUIRE(uss_core_writer_flush(w) == USS_OK);
+
+            int close_hooks = 0;
+            {
+                HookGuard hook([&](IoOp op, u64, ByteView) {
+                    if (op == IoOp::Close) {
+                        ++close_hooks;
+                        fail(injected, "注入的关闭错误");
+                    }
+                });
+                CHECK(uss_core_writer_close(w) == injected);
+                CHECK(std::string(uss_core_last_error()).find("注入的关闭错误") != std::string::npos);
+            }
+            CHECK(close_hooks == 1);
+            // 未封存文件可只读恢复打开，且排他写者锁已释放（repair_seal 需获取排他写者锁才能成功）。
+            {
+                Reader r(path.str(), USS_OPEN_RECOVER_READONLY);
+                CHECK(r.slot().lifecycle == kLive);
+            }
+            REQUIRE(uss_core_repair_seal(path.str().c_str(), -9) == USS_OK);
+            Reader sealed(path.str(), USS_OPEN_SEALED_ONLY);
+            CHECK(sealed.slot().lifecycle == kSealedWithFailure);
+            CHECK(sealed.slot().failure_code == -9);
+        }
+    }
 }
 
 TEST_SUITE("powerloss") {

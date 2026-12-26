@@ -83,7 +83,7 @@ public readonly struct UssWriterProgress
 /// </summary>
 /// <remarks>
 /// 同一个写者不能被多个线程同时使用。压缩和写盘在调用线程上完成，实时采集应使用单独的写线程。
-/// 释放写者不等于封存：没有封存的文件保持原样，可用只读恢复打开。
+/// 释放写者不等于封存：没有封存的文件保持原样，可用只读恢复打开。需要核验关闭底层文件是否出错时请显式调用 <see cref="Close"/>。
 /// </remarks>
 public sealed unsafe class UssWriter : IDisposable
 {
@@ -143,7 +143,7 @@ public sealed unsafe class UssWriter : IDisposable
     {
         get
         {
-            if (!_handle.IsClosed)
+            if (!_handle.IsClosed && !_handle.IsInvalid)
             {
                 Native.WriterProgress p = default;
                 p.StructSize = (uint)sizeof(Native.WriterProgress);
@@ -316,11 +316,36 @@ public sealed unsafe class UssWriter : IDisposable
     public void SealWithFailure(int failureCode) => Native.Check(Native.uss_core_writer_seal_with_failure(_handle, failureCode));
 
     /// <summary>
-    /// 释放文件和写者锁，不封存。
+    /// 显式关闭底层文件并释放写者锁，将关闭文件时发生的系统错误作为 <see cref="UssException"/> 抛出；不自动封存。
+    /// </summary>
+    /// <remarks>
+    /// 无论关闭是否报错，底层句柄与锁均已释放，再次调用 <see cref="Close"/> 或 <see cref="Dispose"/> 均无副作用；关闭后仍可查询 <see cref="Progress"/>。
+    /// </remarks>
+    public void Close()
+    {
+        if (_handle.IsClosed || _handle.IsInvalid)
+        {
+            return;
+        }
+        int status;
+        try
+        {
+            _ = Progress; // 留住最后状态，关闭报错后仍可查询
+        }
+        finally
+        {
+            status = _handle.CloseAndGetStatus();
+            _handle.Dispose();
+        }
+        Native.Check(status);
+    }
+
+    /// <summary>
+    /// 释放文件和写者锁，不封存。不抛出关闭错误；需要捕获关闭错误请先调用 <see cref="Close"/>。
     /// </summary>
     public void Dispose()
     {
-        if (_handle.IsClosed)
+        if (_handle.IsClosed || _handle.IsInvalid)
         {
             return;
         }

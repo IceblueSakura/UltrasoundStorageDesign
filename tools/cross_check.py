@@ -69,10 +69,16 @@ class Lib:
     def __init__(self, path):
         self.path = pathlib.Path(path).resolve()
         self.dll = ct.CDLL(str(self.path))
+        self.dll.uss_core_version.restype = ct.c_char_p
+        ver_str = self.dll.uss_core_version().decode()
+        ver_parts = tuple(int(x) for x in ver_str.split(".")[:2])
+        if ver_parts < (0, 2):
+            raise RuntimeError(f"cross_check 需要库版本 >= 0.2（uss_core_writer_close 返回 uss_status），当前为 {ver_str}")
         self.dll.uss_core_last_error.restype = ct.c_char_p
         self.dll.uss_core_report_json.restype = self.dll.uss_core_error_name.restype = ct.c_char_p
         self.dll.uss_core_report_json.argtypes = self.dll.uss_core_report_free.argtypes = [P]
         self.dll.uss_core_writer_close.argtypes = self.dll.uss_core_reader_close.argtypes = [P]
+        self.dll.uss_core_writer_close.restype = ct.c_int32
 
     def __call__(self, name, *args):
         status = getattr(self.dll, "uss_core_" + name)(*args)
@@ -247,7 +253,9 @@ class Writer:
         self.close()
 
     def close(self):
-        self.lib.dll.uss_core_writer_close(self.h)
+        if self.h:
+            h, self.h = self.h, P()
+            self.lib("writer_close", h)
 
 
 def equal(got, parts, where):

@@ -195,8 +195,11 @@ typedef struct uss_writer_progress {
 /* 任何状态下都可调用，包括写失败之后。 */
 USS_API uss_status uss_core_writer_progress(const uss_writer *writer, uss_writer_progress *out);
 
-/* 释放句柄和锁。没有封存的文件保持原样，可用只读恢复打开。 */
-USS_API void uss_core_writer_close(uss_writer *writer);
+/*
+ * 关闭底层文件并释放写者句柄与锁。没有封存的文件保持原样，可用只读恢复打开。
+ * 无论关闭底层文件是否报错，writer 句柄都会被销毁，调用方不得再次使用或重复关闭；writer 为 NULL 时返回 USS_OK。
+ */
+USS_API uss_status uss_core_writer_close(uss_writer *writer);
 
 /* ---------------------------------------------------------------- 读取 */
 

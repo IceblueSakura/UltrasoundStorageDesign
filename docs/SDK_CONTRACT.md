@@ -65,7 +65,7 @@ while (acquiring) {
 }
 uss_core_writer_complete_scan(writer, USS_END_NORMAL, 0);
 uss_core_writer_seal(writer);
-uss_core_writer_close(writer);
+if (uss_core_writer_close(writer) != USS_OK) { /* 处理关闭错误，句柄与写者锁已释放 */ }
 ```
 
 **输入缓冲**：`append` 返回后不再使用调用方的缓冲。返回不等于已保存。
@@ -103,7 +103,7 @@ uss_core_writer_close(writer);
 |---|---|---|
 | `SEALED_ONLY` | 已封存 | 默认 |
 | `LIVE_READ` | 另加正在写入的 | 边写边读，`refresh` 换到最新提交；失败时原视图不变 |
-| `RECOVER_READONLY` | 另加崩溃后未封存的 | 诊断，不修改文件 |
+| `RECOVER_READONLY` | 另加未封存的（含崩溃中断或未封存即关闭） | 诊断，不修改文件 |
 
 读者固定在某次提交上，不刷新就看不到新内容，也不会看到半次提交。
 
@@ -163,7 +163,7 @@ Windows 版在 Wine 中通过了同一套核心测试与 `net10.0` 绑定测试�
 
 | 类型 | 说明 |
 |---|---|
-| `UssWriter`、`UssReader`、`UssFile` | 句柄随 `Dispose` 释放。释放写者不等于封存 |
+| `UssWriter`、`UssReader`、`UssFile` | 句柄随 `Dispose` 释放（仅 `UssWriter` 另提供显式 `Close()` 以接收底层关闭错误）；释放写者不等于封存 |
 | `UssInput` | 地址加 64 位长度，不复制，供已有固定缓冲的调用方使用 |
 | `UssArray` | 包装数组或 `Memory<T>`，调用期间自动固定 |
 | `ReadWaves<T>` 等 | 核对 `T` 与文件中的类型一致；用 `byte` 可按原始字节读取 |

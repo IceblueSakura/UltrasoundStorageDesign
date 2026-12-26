@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
     }
     check(uss_core_writer_complete_scan(writer, USS_END_NORMAL, 0), "完成 Scan");
     check(uss_core_writer_seal(writer), "封存");
-    uss_core_writer_close(writer);
+    check(uss_core_writer_close(writer), "关闭");
 
     uss_report *report = NULL;
     check(uss_core_verify_file(argv[2], NULL, &report), "核验");

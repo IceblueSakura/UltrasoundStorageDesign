@@ -208,7 +208,12 @@ uss_status uss_core_writer_progress(const uss_writer *w, uss_writer_progress *o)
         w->impl.progress(*o);
     });
 }
-void uss_core_writer_close(uss_writer *w) { delete w; }
+uss_status uss_core_writer_close(uss_writer *w) {
+    std::unique_ptr<uss_writer> owned(w);
+    return call([&] {
+        if (owned) owned->impl.close();
+    });
+}
 
 /* 读取 */
 

@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace Uss;
 
@@ -221,7 +222,7 @@ internal static unsafe class Native
     [DllImport(Library, CallingConvention = Convention)]
     internal static extern int uss_core_writer_progress(WriterHandle writer, WriterProgress* progress);
     [DllImport(Library, CallingConvention = Convention)]
-    internal static extern void uss_core_writer_close(IntPtr writer);
+    internal static extern int uss_core_writer_close(IntPtr writer);
 
     [DllImport(Library, CallingConvention = Convention)]
     internal static extern int uss_core_reader_open(byte* path, uint intent, out ReaderHandle reader);
@@ -383,6 +384,8 @@ internal static unsafe class Native
 /// </summary>
 internal sealed class WriterHandle : SafeHandle
 {
+    private int _closed;
+
     public WriterHandle()
         : base(IntPtr.Zero, ownsHandle: true)
     {
@@ -390,9 +393,25 @@ internal sealed class WriterHandle : SafeHandle
 
     public override bool IsInvalid => handle == IntPtr.Zero;
 
+    internal int CloseAndGetStatus()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0)
+        {
+            return 0;
+        }
+        IntPtr ptr = handle;
+        SetHandleAsInvalid();
+        GC.SuppressFinalize(this);
+        return ptr == IntPtr.Zero ? 0 : Native.uss_core_writer_close(ptr);
+    }
+
     protected override bool ReleaseHandle()
     {
-        Native.uss_core_writer_close(handle);
+        if (Interlocked.Exchange(ref _closed, 1) != 0)
+        {
+            return true;
+        }
+        _ = Native.uss_core_writer_close(handle);
         return true;
     }
 }

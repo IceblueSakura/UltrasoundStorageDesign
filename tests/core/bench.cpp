@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
     ok(uss_core_writer_complete_scan(w, USS_END_NORMAL, 0));
     ok(uss_core_writer_seal(w));
     const double sealing = since(from) * 1000, wrote = since(start), raw = double(seconds) * rate * channels * samples * 2 / 1e6;
-    uss_core_writer_close(w);
+    ok(uss_core_writer_close(w));
 
     drop_cache(argv[1]);
     uss_reader *r = nullptr;

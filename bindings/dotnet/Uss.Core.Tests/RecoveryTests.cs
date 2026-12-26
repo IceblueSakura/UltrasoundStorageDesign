@@ -182,6 +182,32 @@ internal static class RecoveryTests
             sample.Matches(reader, 30);
         }
 
+        // 已完成 Scan 并刷盘但未调用 Seal（“写完没调封存”）：普通打开拒绝，只读恢复可完整核验并读回，不修改原文件。
+        using (var unsealedCompleted = new TempFile())
+        {
+            using (UssWriter writer = UssWriter.Create(unsealedCompleted.Path))
+            {
+                writer.BeginScan(Sample.Options());
+                sample.AppendTo(writer, 0, 25);
+                writer.CompleteScan(UssEndStatus.Normal);
+                writer.Close();
+            }
+            Check.Fails(UssStatus.NotSealed, () => UssReader.Open(unsealedCompleted.Path).Dispose(), "写完未封存时默认打开应拒收");
+            byte[] beforeRecover = File.ReadAllBytes(unsealedCompleted.Path);
+            Check.That(UssFile.Verify(unsealedCompleted.Path, UssOpenIntent.RecoverReadOnly).Passed, "写完未封存的只读恢复核验");
+            using (UssReader reader = UssReader.Open(unsealedCompleted.Path, UssOpenIntent.RecoverReadOnly))
+            {
+                UssFileInfo info = reader.GetFileInfo();
+                Check.Equal(UssLifecycle.Open, info.Lifecycle, "写完未封存生命周期仍为 Open");
+                Check.Equal(1, info.CompletedScanCount, "已完成 Scan 数");
+                Check.Equal(-1, info.ActiveScan, "无活动 Scan");
+                Check.Equal(UssStorageState.Completed, reader.GetScanInfo(0).StorageState, "Scan 已完成");
+                Check.Equal(25L, reader.GetScanInfo(0).FrameCount, "完整帧数可读回");
+                sample.Matches(reader, 25);
+            }
+            Check.Same<byte>(beforeRecover, File.ReadAllBytes(unsealedCompleted.Path), "只读恢复核验与读取不得修改原文件");
+        }
+
         // 数据区坏一位：打开正常，读到该处报错，核验指出位置。
         byte[] bytes = File.ReadAllBytes(file.Path);
         bytes[8192 + 4096 + 2048] ^= 1;
@@ -194,5 +220,56 @@ internal static class RecoveryTests
         UssException error = Check.Throws<UssException>(() => damaged.ReadWaves<short>(new UssWaveRequest(0, 0, 0, 30), data), "读损坏的波形");
         Check.That(error.IsCorruption, "应判为损坏");
         Check.That(Array.TrueForAll(data, x => x == -1), "失败时目标不变");
+    }
+
+    /// <summary>托管侧显式 <see cref="UssWriter.Close"/> 遇到底层关闭错误时抛出带原始说明的异常、保留进度并释放写者锁。</summary>
+    internal static void CloseFailure()
+    {
+        if (Sample.IsWindows || Environment.GetEnvironmentVariable("USS_TEST_CLOSE_FAIL_BY_SUFFIX") != "1")
+        {
+            Console.WriteLine("跳过：托管关闭错误注入用例仅在挂载 Linux close 注入垫片时运行");
+            return;
+        }
+
+        var sample = new Sample(10, 8);
+        (string Suffix, UssStatus Expected)[] cases =
+        [
+            (".fail_eio.uss", UssStatus.Io),
+            (".fail_enospc.uss", UssStatus.NoSpace),
+            (".fail_eintr.uss", UssStatus.Io),
+        ];
+
+        foreach ((string suffix, UssStatus expected) in cases)
+        {
+            string path = Path.Combine(Path.GetTempPath(), "uss_close_" + Guid.NewGuid().ToString("N") + suffix);
+            try
+            {
+                UssWriter writer = UssWriter.Create(path);
+                writer.BeginScan(Sample.Options());
+                sample.AppendTo(writer, 0, 10);
+                writer.Flush();
+
+                UssException ex = Check.Throws<UssException>(writer.Close, $"显式 Close 注入 {suffix}");
+                Check.Equal(expected, ex.Status, $"Close({suffix}) 错误码");
+                Check.That(ex.Message.Contains("关闭文件失败"), $"Close({suffix}) 应保留原始错误说明：{ex.Message}");
+                Check.Equal(10L, writer.Progress.CommittedFrames, $"Close({suffix}) 失败后仍可查询已提交帧数");
+                Check.Equal(UssWriterState.Scanning, writer.Progress.State, $"Close({suffix}) 失败后仍保留关闭前状态");
+
+                // 句柄与锁已释放：二次 Close 与 Dispose 幂等，且可立即拿到排他写者锁补封存。
+                writer.Close();
+                writer.Dispose();
+                UssFile.RepairSeal(path, -19);
+                using UssReader reader = UssReader.Open(path, UssOpenIntent.SealedOnly);
+                Check.Equal(UssLifecycle.SealedWithFailure, reader.GetFileInfo().Lifecycle, $"Close({suffix}) 释放锁后可补封存");
+                sample.Matches(reader, 10);
+            }
+            finally
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+        }
     }
 }

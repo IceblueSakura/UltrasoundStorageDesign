@@ -84,9 +84,12 @@ internal static class InteropTests
         sample.AppendTo(writer, 0, 10);
         writer.CompleteScan();
         writer.Seal();
+        writer.Close();
+        writer.Close();
         writer.Dispose();
-        writer.Dispose();
-        Check.Throws<ObjectDisposedException>(writer.Flush, "释放后写入");
+        Check.Equal(UssWriterState.Sealed, writer.Progress.State, "显式关闭后仍可读取最后状态");
+        Check.Equal(10L, writer.Progress.CommittedFrames, "显式关闭后已落盘帧数不变");
+        Check.Throws<ObjectDisposedException>(writer.Flush, "显式关闭后写入");
 
         UssReader reader = UssReader.Open(file.Path);
         Check.Throws<ArgumentException>(() => reader.ReadWaves<ushort>(new UssWaveRequest(0, 0, 0, 10), new ushort[10 * Sample.Streams * Sample.Samples]), "元素宽度相同但类型不符");

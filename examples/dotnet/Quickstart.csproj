@@ -8,7 +8,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Uss.Core" Version="0.1.*" />
+    <PackageReference Include="Uss.Core" Version="0.2.*" />
     <None Include="../quickstart.*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

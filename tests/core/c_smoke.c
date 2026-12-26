@@ -1,7 +1,11 @@
 /* 以纯 C11 使用共享库完成一次写入、封存、读回和核验。 */
+#if !defined(_WIN32)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "uss_core.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(expr) \
@@ -53,6 +57,37 @@ int main(int argc, char **argv) {
     uint32_t scan = 99, column = 99;
 
     if (argc < 2) return 2;
+#if !defined(_WIN32)
+    if (strcmp(argv[1], "--close-fail") == 0) {
+        if (argc < 3) return 2;
+        const char *suffixes[3] = {".fail_eio.uss", ".fail_enospc.uss", ".fail_eintr.uss"};
+        const uss_status expected[3] = {USS_ERR_IO, USS_ERR_NO_SPACE, USS_ERR_IO};
+        for (int i = 0; i < 3; ++i) {
+            char file_path[1024];
+            snprintf(file_path, sizeof file_path, "%s_%d%s", argv[2], i, suffixes[i]);
+            remove(file_path);
+
+            CHECK(uss_core_writer_create(file_path, NULL, &w));
+            uss_scan_options so = {.struct_size = sizeof so, .public_json = public_json, .public_len = strlen(public_json),
+                                   .pattern_json = pattern_json, .pattern_len = strlen(pattern_json)};
+            CHECK(uss_core_writer_begin_scan(w, &so, &scan));
+            uss_input wave = {waves, SAMPLES * sizeof(int16_t), NULL, 0}, time = {times, sizeof(int64_t), NULL, 0};
+            uss_batch batch = {.struct_size = sizeof batch, .group_count = 1, .column_count = 1, .frame_count = 1, .groups = &wave, .columns = &time};
+            CHECK(uss_core_writer_append(w, &batch));
+            CHECK(uss_core_writer_flush(w));
+
+            uss_status close_status = uss_core_writer_close(w);
+            const char *msg = uss_core_last_error();
+            REQUIRE(close_status == expected[i]);
+            REQUIRE(msg != NULL && strlen(msg) > 0);
+
+            /* 句柄与排他写者锁必须已释放，此时补封存才能拿到写者锁。 */
+            CHECK(uss_core_repair_seal(file_path, -11));
+            remove(file_path);
+        }
+        return 0;
+    }
+#endif
     remove(argv[1]);
     for (int f = 0; f < FRAMES; ++f) {
         times[f] = 500000LL * f;
@@ -74,7 +109,8 @@ int main(int argc, char **argv) {
     REQUIRE(p.committed_frames == FRAMES);
     CHECK(uss_core_writer_complete_scan(w, USS_END_NORMAL, 0));
     CHECK(uss_core_writer_seal(w));
-    uss_core_writer_close(w);
+    CHECK(uss_core_writer_close(w));
+    CHECK(uss_core_writer_close(NULL));
 
     CHECK(uss_core_reader_open(argv[1], USS_OPEN_SEALED_ONLY, &r));
     uss_wave_request q = {.struct_size = sizeof q, .frame_count = FRAMES, .stream_count = 1, .sample_count = SAMPLES};

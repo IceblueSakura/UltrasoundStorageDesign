@@ -137,6 +137,14 @@ void File::sync() {
     USS_IO_HOOK(IoOp::Sync, 0, ByteView{});
     if (!FlushFileBuffers(native(handle_))) fail_os("同步文件", GetLastError());
 }
+void File::close() {
+    if (handle_ == -1) return;
+    const std::intptr_t h = std::exchange(handle_, -1);
+    const BOOL ok = CloseHandle(native(h));
+    const DWORD code = ok ? ERROR_SUCCESS : GetLastError();
+    if (!ok) fail_os("关闭文件", code);
+    USS_IO_HOOK(IoOp::Close, 0, ByteView{});
+}
 void File::lock_writer() {
     DWORD unused = 0;
     const DWORD code = wait_io(native(handle_), kLockOffset, unused, [&](OVERLAPPED *ov) {
@@ -199,6 +207,14 @@ void File::write_all(u64 offset, const void *src, u64 len) {
 void File::sync() {
     USS_IO_HOOK(IoOp::Sync, 0, ByteView{});
     if (::fsync(int(handle_)) != 0) fail_os("同步文件", errno);
+}
+void File::close() {
+    if (handle_ == -1) return;
+    const std::intptr_t h = std::exchange(handle_, -1);
+    const int rc = ::close(int(h));
+    const int code = errno;
+    if (rc != 0) fail_os("关闭文件", code);
+    USS_IO_HOOK(IoOp::Close, 0, ByteView{});
 }
 void File::lock_writer() {
     struct flock lk {};

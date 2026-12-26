@@ -192,7 +192,7 @@ int write_file(const std::string &path, uint32_t seed, int pause_ms) {
     }
     OK(uss_core_writer_seal(w));
     log << "sealed\n" << std::flush;
-    uss_core_writer_close(w);
+    OK(uss_core_writer_close(w));
     return 0;
 }
 
